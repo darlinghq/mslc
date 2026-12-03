@@ -185,6 +185,16 @@ void Emitter::checkOperatorCallee(const Expression& call, const HelperFunction& 
 	}
 }
 
+// Whether an expression is a call, or an operator expression that is one, whose result is a struct value.
+bool Emitter::receiverIsStructCall(const Expression& expression) {
+	switch (expression.kind) {
+		case ExpressionKind::Binary: case ExpressionKind::Unary: case ExpressionKind::Assign:
+			return operatorCall(expression) != nullptr;
+		case ExpressionKind::Call: case ExpressionKind::InitList: return structOf(expression) != nullptr;
+		default: return false;
+	}
+}
+
 // What a free operator call returns, for what has to know it before the operands are emitted. Overload
 // resolution needs the operands' types, so when the overloads that could be chosen, by parameter count and
 // struct operands, return one struct, that is the answer. When they differ, the call is emitted once and

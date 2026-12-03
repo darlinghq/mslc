@@ -574,7 +574,9 @@ reference-argument lowering, `referenceArgument`). A `const` member function sti
 Compared with Apple by value (diffcheck) for a local, a member, an element with a dynamic index, a call chain
 through "this" and a class template instance. What is not lowered:
 
-- A receiver that is not a place (`make().add(1.0f)`, a non-const call on a returned value) is refused; Apple accepts it.
+- A receiver that is a call returning a struct by value (`make().add(1.0f)`) works on a temporary copy (#471). One that
+  is a call returning a reference (`(a += b) += c`) is refused, because a reference-returning call returns a copy.
+  A member or element of a returned value (`make().inner.add(1.0f)`) is refused too; Apple accepts both.
 - A receiver whose expression has a side effect (`a[next(i)].add(1.0f)`) is refused, because the receiver is named
   twice by the lowering; Apple accepts it.
 - A non-const member function template (`template <typename T> T g(T)`) is still refused as "is not const".
@@ -1390,15 +1392,15 @@ refers to, as any helper that returns a reference does. Tests: `tests/diffcheck/
 Apple accepts, and mslc refuses (each a loud error):
 
 - Any other operator function (`operator=`, `->`, `,`, conversions, `new`).
-- `(a += b) += c` and `++(++a)`: the receiver is a non-const temporary. (The value of one step or compound
-  assignment, `V c = ++a;` or `(a += b).x`, is lowered, as the copy the operator returns.)
+- `(a += b) += c` and `++(++a)` when the operator returns a reference (`A&`): the receiver is the object the first
+  call refers to, and mslc returns a copy of it. (The value of one step or compound assignment, `V c = ++a;` or
+  `(a += b).x`, is lowered, as the copy the operator returns; an operator that returns by value chains.)
 - An operator on an enum (`int operator|(E, E)`): the declaration is refused, since only struct operands dispatch.
 - A member and a free operator of one symbol on the same struct (member `operator*(float)` plus free
   `operator*(V, V)`): the member hides the free one, where Apple chooses by the arguments.
 - Two `operator()` overloads that differ only in the address space of `this` (`const` and `const constant`):
   "call ... is ambiguous".
 - An operator only declared (a library import) or declared below its use is refused at the use.
-- A non-const member operator on a temporary (`a + a + a` with a non-const `operator+`).
 - Overloaded `operator[]` members.
 - A unit that declares operator functions reads the operands of every operator expression for a struct type, and an
   operand that is a call among overloads differing in return type is then refused where it was not.

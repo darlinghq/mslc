@@ -690,19 +690,39 @@ Id Emitter::emitHelperCall(const Expression& written, HelperFunction& generic, c
 					default: return false;
 				}
 			};
-			if ((receiver->kind != ExpressionKind::Identifier && receiver->kind != ExpressionKind::Index
-					&& receiver->kind != ExpressionKind::Member) || bindsTemporary(*receiver)) {
-				throw CompileError("the member function \"" + definition.name + "\" is not const, and the object it is "
-					"called on is a temporary, which cannot bind its \"this\" as a reference");
+			// A call that returns a struct by value is a prvalue, which a non-const member function may be called
+			// on: it works on a temporary that nothing reads again. One that returns a reference names the object
+			// it refers to, which is not lowered (the call returns a copy of it).
+			if (receiverIsStructCall(*receiver)) {
+				const Expression* node = operatorCall(*receiver) ? operatorCall(*receiver) : receiver;
+				if (_referenceCalls.count(node)) {
+					throw CompileError("the member function \"" + definition.name + "\" is not const, and the object it "
+						"is called on is the result of a call that returns a reference, which is not lowered (the call "
+						"returns a copy); name the object with a variable first");
+				}
+				const Id object = _pendingObject != InvalidId ? _pendingObject : emitExpression(*receiver);
+				_pendingObject = InvalidId;
+				const Id type = declaredTypeOf(definition.parameters[0].type);
+				const Id temporary = _builder.emitDeclTyped(spirv::OpVariable,
+					_types.pointer(spirv::StorageClass::Function, type),
+					{ static_cast<uint32_t>(spirv::StorageClass::Function) });
+				_builder.emit(spirv::OpStore, { temporary, convertImplicit(object, type) });
+				operands.push_back(temporary);
+			} else {
+				if ((receiver->kind != ExpressionKind::Identifier && receiver->kind != ExpressionKind::Index
+						&& receiver->kind != ExpressionKind::Member) || bindsTemporary(*receiver)) {
+					throw CompileError("the member function \"" + definition.name + "\" is not const, and the object it is "
+						"called on is a temporary, which cannot bind its \"this\" as a reference");
+				}
+				// The receiver was already loaded once to find its struct; it is named again as a place, so an
+				// index with a side effect would run twice.
+				if (!pure(pure, *receiver)) {
+					throw CompileError("the object \"" + definition.name + "\" writes is named by an expression with a "
+						"side effect, which is not lowered; name it with a variable first");
+				}
+				_pendingObject = InvalidId;
+				operands.push_back(referenceArgument(*receiver, definition.parameters[0], definition.name, 0, copyOuts));
 			}
-			// The receiver was already loaded once to find its struct; it is named again as a place, so an
-			// index with a side effect would run twice.
-			if (!pure(pure, *receiver)) {
-				throw CompileError("the object \"" + definition.name + "\" writes is named by an expression with a "
-					"side effect, which is not lowered; name it with a variable first");
-			}
-			_pendingObject = InvalidId;
-			operands.push_back(referenceArgument(*receiver, definition.parameters[0], definition.name, 0, copyOuts));
 		} else {
 			const Id object = _pendingObject != InvalidId ? _pendingObject : emitExpression(*receiver);
 			_pendingObject = InvalidId;

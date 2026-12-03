@@ -581,6 +581,7 @@ uint32_t descriptorSet() const {
 	std::optional<bool> _declaresOperators;
 	std::set<const Expression*> _operatorCallNodes;
 	const Type* operatorReturnType(const Expression& call);
+	bool receiverIsStructCall(const Expression& expression);
 	const Type* returnedByChoice(const Expression& call, const std::vector<const Type*>& candidates);
 	void checkOperatorCallee(const Expression& call, const HelperFunction& helper);
 	const Expression* operatorCall(const Expression& expression);
