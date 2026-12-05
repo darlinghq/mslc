@@ -133,9 +133,9 @@ spirv::Id TypeTable::boolStorage(spirv::Id boolType) {
 // value types except for the packed and the bool ones.
 std::vector<Id> TypeTable::storageTypesFor(const std::string& name, const std::vector<Id>& valueTypes) {
 	std::vector<Id> types = valueTypes;
-	const StructDecl* decl = _unit.findStruct(name);
+	const std::vector<StructField> members = storageLayoutFor(*_unit.findStruct(name)).members;
 	for (size_t i = 0; i < types.size(); ++i) {
-		const Type& field = decl->fields[i].type;
+		const Type& field = members[i].type;
 		if (field.isPointer) {
 			continue;
 		}

@@ -136,9 +136,9 @@ def spirv_layouts(text, entry, buffers):
     return result
 
 
-def cross_check(buffers, apple_layouts, mslc_layouts):
+def cross_check(buffers, apple_layouts, mslc_layouts, byte_layout=()):
     """Findings where mslc's SPIR-V lays out a buffer differently from Apple: the stride of a
-    runtime array and the byte offset of every scalar of one element."""
+    runtime array and the byte offset of every scalar of one element (not for a buffer named in byte_layout)."""
     findings = []
     for b in buffers:
         i = b["metal_index"]
@@ -147,7 +147,7 @@ def cross_check(buffers, apple_layouts, mslc_layouts):
             findings.append("buffer(%d) %s: element stride is %d in mslc's SPIR-V and %d in Apple's layout" % (
                 i, b["name"], mine["stride"], apple["stride"]))
         want, got = apple_leaves(apple), mine["leaves"]
-        if want != got:
+        if b["name"] not in byte_layout and want != got:
             first = next((w, g) for w, g in zip(want + [None], got + [None]) if w != g)
             findings.append("buffer(%d) %s: scalar layout differs, first at (offset, size, kind) Apple %s, mslc %s "
                             "(%d scalars in Apple, %d in mslc)" % (i, b["name"], first[0], first[1], len(want), len(got)))

@@ -15,6 +15,10 @@
   // DIFFCHECK-MIPS: <texture> <2|3>                 seed 2 or 3 mip levels for that read-only texture
   // DIFFCHECK-UNUSED: <texture> <reason>            the kernel legitimately ignores this texture (otherwise a
                                                      texture the output does not depend on is a failure)
+  // DIFFCHECK-BYTE-LAYOUT: <buffer> <reason>        mslc stores this buffer's element with bytes where Apple's
+                                                     layout has typed scalars (an anonymous union's slot): its stride
+                                                     is still compared, its scalar-by-scalar layout is not, and the
+                                                     outputs that read it are. The reason is required
   // DIFFCHECK-EXCLUDE: <buffer> <reason>            skip a buffer's comparison; the reason
                                                      is required and is printed in the report
 
@@ -63,7 +67,7 @@ def parse_run_pairs(pairs):
 
 
 def parse(source):
-    result = {"run": {}, "writes_zero": False, "exclude": {}, "range": {}, "float_range": {}, "ulp": {}, "texel": {}, "mips": {}, "unused": {}, "geometry": None, "indexes": None, "position": None,
+    result = {"run": {}, "writes_zero": False, "exclude": {}, "byte_layout": {}, "range": {}, "float_range": {}, "ulp": {}, "texel": {}, "mips": {}, "unused": {}, "geometry": None, "indexes": None, "position": None,
               "depth": False}
     for line in source.splitlines():
         m = re.match(r"\s*//\s*RUN:\s*(.*)$", line)
@@ -138,6 +142,12 @@ def parse(source):
             if not m.group(2).strip():
                 raise ValueError("DIFFCHECK-UNUSED %s needs a reason" % m.group(1))
             result["unused"][m.group(1)] = m.group(2).strip()
+            continue
+        m = re.match(r"\s*//\s*DIFFCHECK-BYTE-LAYOUT:\s*(\S+)\s*(.*)$", line)
+        if m:
+            if not m.group(2).strip():
+                raise ValueError("DIFFCHECK-BYTE-LAYOUT %s needs a reason" % m.group(1))
+            result["byte_layout"][m.group(1)] = m.group(2).strip()
             continue
         m = re.match(r"\s*//\s*DIFFCHECK-EXCLUDE:\s*(\S+)\s*(.*)$", line)
         if m:

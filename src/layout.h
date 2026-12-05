@@ -3,6 +3,7 @@
 #include "ast.h"
 
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 namespace mslc {
@@ -31,6 +32,34 @@ uint32_t alignTo(uint32_t offset, uint32_t alignment);
 VectorLayout elementLayout(const Type& type, const TranslationUnit* unit = nullptr);
 std::vector<uint32_t> arrayStrides(const Type& type, const TranslationUnit* unit = nullptr);
 VectorLayout memberLayout(const Type& type, const TranslationUnit* unit = nullptr);
+
+// Where the fields of a struct sit: each one's offset, the struct's size rounded up to its alignment, and that
+// alignment. memberOf gives a field's own size and alignment. The members of an anonymous union all start at its
+// offset, and it is as big as its largest alternative.
+struct FieldPlacement {
+	std::vector<uint64_t> offsets;
+	uint64_t size = 0;
+	uint32_t alignment = 1;
+};
+struct FieldExtent {
+	uint64_t size;
+	uint32_t alignment;
+};
+FieldPlacement placeFields(const StructDecl& decl, const std::function<FieldExtent(const StructField&)>& memberOf);
+
+// The members a struct has in a buffer: its fields, with each anonymous union's members replaced by one byte array
+// the size of the union, which they are read and written through at their byte offset in it (inSlot). The fields of a
+// struct without a union are its members, in order.
+struct StorageLayout {
+	std::vector<StructField> members;
+	std::vector<uint64_t> offsets;
+	uint64_t size = 0;
+	uint32_t alignment = 1;
+	// By field of the declaration: its member, and where it starts inside that member.
+	std::vector<size_t> memberOf;
+	std::vector<uint64_t> inSlot;
+};
+StorageLayout storageLayoutOf(const StructDecl& decl, const std::function<FieldExtent(const StructField&)>& memberOf);
 
 // A struct's size, rounded up to its alignment, and that alignment: how it sits as a member of another
 // struct or as an array element.

@@ -159,7 +159,8 @@ def check_entry(opts, source, spv, reflection, entry, params, work, includes):
         result.update(status="skipped", reason="unsupported argument: buffer element has no scalar layout")
         return result
     try:
-        findings = layout.cross_check(mbuf, layouts, layout.spirv_layouts(spirvio.disassemble(spv), entry, mbuf))
+        findings = layout.cross_check(mbuf, layouts, layout.spirv_layouts(spirvio.disassemble(spv), entry, mbuf),
+                                      params.get("byte_layout", {}))
     except ValueError as e:
         findings = ["cannot read the buffer layout from mslc's SPIR-V: %s" % e]
     if findings:
@@ -253,7 +254,7 @@ def unknown_directives(opts, d, results):
     texel_buffers = set().union(*(r.get("texel_buffers", []) for r in results))
     errors = []
     if known:
-        named = {"DIFFCHECK-EXCLUDE": (d["exclude"], known), "DIFFCHECK-RANGE": (d["range"], ranged),
+        named = {"DIFFCHECK-EXCLUDE": (d["exclude"], known), "DIFFCHECK-BYTE-LAYOUT": (d.get("byte_layout", {}), known), "DIFFCHECK-RANGE": (d["range"], ranged),
                  "DIFFCHECK-FLOAT-RANGE": (d["float_range"], ranged), "DIFFCHECK-UNUSED": (d["unused"], unused_tex),
                  "DIFFCHECK-MIPS": (d["mips"], textures), "DIFFCHECK-ULP": (d["ulp"], known),
                  "DIFFCHECK-TEXEL": (d["texel"], texel_buffers)}
@@ -337,7 +338,8 @@ def check_file(opts, path, std=None, run=None):
                 "grid": opts.grid or run.get("grid", 64), "local": opts.local or run.get("local", 8),
                 "seed": opts.seed if opts.seed is not None else run.get("seed", 1),
                 "cases": opts.cases or run.get("cases", 3), "elems": opts.elems or run.get("elems"),
-                "std": std or opts.std, "exclude": d["exclude"], "range": dict(d["range"], **opts.ranges), "writes_zero": d["writes_zero"],
+                "std": std or opts.std, "exclude": d["exclude"], "byte_layout": d["byte_layout"],
+                "range": dict(d["range"], **opts.ranges), "writes_zero": d["writes_zero"],
                 "float_range": d["float_range"],
                 "unused": d["unused"], "ulp": d["ulp"], "texel": d["texel"], "mips": d["mips"],
             }

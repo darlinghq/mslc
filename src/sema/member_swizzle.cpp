@@ -543,6 +543,8 @@ Id Emitter::emitMemberAddress(const Expression& expression, Id& outFieldType) {
 	bool inMember = false;
 	const StructDecl* memberOwner = nullptr;
 	size_t memberField = 0;
+	// Set for a member of an anonymous union: its byte offset in the union's byte array.
+	std::optional<uint64_t> unionOffset;
 
 	// A helper's element pointer takes its first index as a byte-exact element
 	// step rather than an access-chain operand: Metal's element is wider than
@@ -623,7 +625,16 @@ Id Emitter::emitMemberAddress(const Expression& expression, Id& outFieldType) {
 				+ step.memberName + "\"");
 		}
 
-		operands.push_back(constantU32(static_cast<uint32_t>(field)));
+		if (decl->fields[field].unionId != 0) {
+			const Type& member = decl->fields[field].type;
+			if (member.arrayLength || member.isPointer || member.isPacked || member.isMatrix() || !member.namedType.empty()
+				|| member.scalar == ScalarKind::Bool) {
+				throw CompileError("the union member \"" + step.memberName + "\" of \"" + declName + "\" is not a "
+					"scalar or a vector, which is all a union member can be here");
+			}
+			unionOffset = _types.storageLayoutFor(*decl).inSlot[field];
+		}
+		operands.push_back(constantU32(static_cast<uint32_t>(_types.storageLayoutFor(*decl).memberOf[field])));
 		current = decl->fields[field].type;
 		inMember = true;
 		memberOwner = decl;
@@ -648,7 +659,7 @@ Id Emitter::emitMemberAddress(const Expression& expression, Id& outFieldType) {
 		if (!memberOwner || !_types.structForm(_types.namedStruct(memberOwner->name), form)) {
 			throw CompileError("an array member in a buffer has no laid-out struct to take its type from");
 		}
-		outFieldType = form.declared[memberField];
+		outFieldType = form.declared[_types.storageLayoutFor(*memberOwner).memberOf[memberField]];
 		for (size_t dimension = memberOwner->fields[memberField].type.arrayRank(); dimension > current.arrayRank(); --dimension) {
 			outFieldType = _types.arrayElement(outFieldType);
 		}
@@ -679,6 +690,16 @@ Id Emitter::emitMemberAddress(const Expression& expression, Id& outFieldType) {
 	const bool inBuffer = fromBuffer || binding.storageClass == spirv::StorageClass::PhysicalStorageBuffer;
 	const bool packed = inBuffer && current.isPacked && !current.isPointer;
 	const bool bytes = inBuffer && _types.isBool(outFieldType);
+	if (unionOffset) {
+		if (!inBuffer) {
+			throw CompileError("a member of an anonymous union is lowered only in a buffer");
+		}
+		// The union is a byte array; the member is read where it starts in it, through a pointer of its own type.
+		operands.push_back(constantU32(static_cast<uint32_t>(*unionOffset)));
+		const Id bytePointer = _builder.emitTyped(spirv::OpAccessChain,
+			_types.pointer(storageClass, _types.scalar(ScalarKind::UChar)), operands);
+		return _builder.emitTyped(spirv::OpBitcast, _types.pointer(storageClass, outFieldType), { bytePointer });
+	}
 	const Id address = _builder.emitTyped(spirv::OpAccessChain,
 		_types.pointer(storageClass, packed
 			? _types.packedStorage(current.scalar, current.vectorWidth)

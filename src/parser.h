@@ -217,7 +217,11 @@ private:
 	// Top-level declarations
 	void parseDeclaration();
 	StructDecl parseStructDeclaration();
+	class LocalScope;
 	void parseStructBody(StructDecl& decl);
+	void parseStructItem(StructDecl& decl, std::optional<LocalScope>& memberScope);
+	bool atAnonymousAggregate() const;
+	void parseAnonymousAggregate(StructDecl& decl, std::optional<LocalScope>& memberScope, bool inUnion);
 	bool parseStructFunction(StructDecl& decl);
 	void finishStructFunctions(const StructDecl& decl);
 	void parseStructMember(const StructDecl& decl, size_t start);

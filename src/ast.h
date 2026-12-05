@@ -621,12 +621,18 @@ struct StructField {
 	Type type;
 	std::string name;
 	FieldAttributes attributes;
+	// A member of an anonymous union: nonzero, the same for every member of one union. The members with the same
+	// alternative follow one another like a struct's; each alternative starts at the union's offset.
+	uint32_t unionId = 0;
+	uint32_t alternative = 0;
 };
 
 struct StructDecl {
 	bool hasConstructors = false;
 	std::string name;
+	// The fields are flat: an anonymous union's members are the struct's own, laid out over one another (StructField).
 	std::vector<StructField> fields;
+	uint32_t unionCount = 0;
 	// The class template this is an instance of and the arguments it was made with; empty for a plain
 	// struct. A function template's parameter "Box<T>" deduces T from these.
 	std::string classTemplate;

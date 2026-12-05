@@ -1445,3 +1445,20 @@ Apple accepts, and mslc refuses (each a loud error):
   or merged by OpPhi under Vulkan 1.3, which is why only the single-terminal-return form can be inlined.
 - A unit that declares operator functions reads the operands of every operator expression for a struct type, and an
   operand that is a call among overloads differing in return type is then refused where it was not.
+
+## Anonymous unions in a struct (#478)
+
+An anonymous `union { ... };` (also `__extension__ union`) in a struct body is lowered: the struct holds the union as
+one byte array at the union's offset, and a member is read or written through a pointer of its own type at its byte
+offset in it (every alternative starts there; an anonymous `struct { ... };` inside the union is one alternative; the
+struct's size is the largest alternative, as `sizeof` and Apple agree). Checked against Apple by execution (a
+read-write probe on a device buffer, byte-identical on the Apple GPU and lavapipe, which the diffcheck harness cannot
+do itself: it reads buffer layouts from the SPIR-V and sees bytes where the union is).
+
+- Refused, with a diagnostic: a value of such a struct (a local, a copy, an argument, a return, a brace
+  initializer, a file-scope constant, a member of another struct or an array of it), because a value has no byte storage for the alternatives to share; a
+  union member that is not a scalar or a vector (an array, a matrix, a struct, a packed vector, a bool); a union
+  nested in a union; an anonymous struct outside a union; a union with a declarator (`union { ... } u;`).
+- Not lowered: `union U { ... };` and `typedef union { ... } T;` as a type of their own. ggml's `iq1m_scale_t`
+  (`typedef union { half f16; uint16_t u16; }`, used as a local that is written through one member and read
+  through the other) is the one that stops the ggml kernels now.

@@ -205,6 +205,13 @@ Id TypeTable::pointer(spirv::StorageClassValue storageClass, Id pointee) {
 //
 // False when no struct of that name is declared, so a caller can say so rather
 // than guess.
+StorageLayout TypeTable::storageLayoutFor(const StructDecl& decl) const {
+	return storageLayoutOf(decl, [&](const StructField& field) {
+		const VectorLayout layout = memberLayout(field.type, &_unit);
+		return FieldExtent{ layout.size, layout.alignment };
+	});
+}
+
 bool TypeTable::structMembersFor(const std::string& name, std::vector<Id>& outTypes,
 	std::vector<uint32_t>& outOffsets, uint32_t& outSize) {
 
@@ -214,10 +221,10 @@ bool TypeTable::structMembersFor(const std::string& name, std::vector<Id>& outTy
 	}
 
 	requireNoResourceMembers(*decl);
-	uint64_t offset = 0;
-	uint32_t alignment = 1;
+	const StorageLayout placed = storageLayoutFor(*decl);
 
-	for (const StructField& field: decl->fields) {
+	for (size_t index = 0; index < placed.members.size(); ++index) {
+		const StructField& field = placed.members[index];
 		const bool nested = !field.type.isPointer && !field.type.namedType.empty();
 		if (nested && _unit.findStruct(field.type.namedType) == decl) {
 			throw CompileError("struct \"" + decl->name + "\" contains itself (\"" + field.name + "\")");
@@ -242,7 +249,6 @@ bool TypeTable::structMembersFor(const std::string& name, std::vector<Id>& outTy
 		}
 
 		const uint32_t components = field.type.vectorWidth > 1 ? field.type.vectorWidth : 1;
-		const VectorLayout layout = memberLayout(field.type, &_unit);
 		// A struct member is the struct's value form here; storageTypesFor gives its laid-out form.
 		Id valueType = nested ? valueStruct(field.type.namedType)
 			: field.type.isMatrix()
@@ -263,24 +269,16 @@ bool TypeTable::structMembersFor(const std::string& name, std::vector<Id>& outTy
 		}
 		outTypes.push_back(valueType);
 
-		offset = (offset + layout.alignment - 1) / layout.alignment * layout.alignment;
-		if (offset + layout.size > UINT32_MAX) {
+		if (placed.offsets[index] + memberLayout(field.type, &_unit).size > UINT32_MAX) {
 			throw CompileError("struct \"" + decl->name + "\" is larger than 4 GiB, which a buffer offset cannot hold");
 		}
-		outOffsets.push_back(static_cast<uint32_t>(offset));
-		offset += layout.size;
-
-		// The struct's alignment is the largest among its members, and its size is
-		// the total rounded up to that, so an array of it steps by a whole number
-		// of alignments.
-		alignment = std::max(alignment, layout.alignment);
+		outOffsets.push_back(static_cast<uint32_t>(placed.offsets[index]));
 	}
 
-	offset = (offset + alignment - 1) / alignment * alignment;
-	if (offset > UINT32_MAX) {
+	if (placed.size > UINT32_MAX) {
 		throw CompileError("struct \"" + decl->name + "\" is larger than 4 GiB, which a buffer offset cannot hold");
 	}
-	outSize = static_cast<uint32_t>(offset);
+	outSize = static_cast<uint32_t>(placed.size);
 	return true;
 }
 
@@ -326,6 +324,11 @@ Id TypeTable::valueStruct(const std::string& name) {
 		return InvalidId;
 	}
 	requireNoResourceMembers(*decl);
+	if (decl->unionCount != 0) {
+		throw CompileError("struct \"" + name + "\" has an anonymous union, so it has no value form: it is lowered only where it is read and "
+			"written in a buffer, member by member, and a copy, a local, an argument, a return or a member of another "
+			"struct (or an array of it) is not");
+	}
 	_valueStructs.emplace(name, InvalidId);
 	std::vector<Id> fieldTypes;
 	for (const StructField& field: decl->fields) {

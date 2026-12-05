@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ast.h"
+#include "layout.h"
 #include "spirv.h"
 
 #include <cstdint>
@@ -206,6 +207,9 @@ public:
 	// used as a constant or an interface member is laid out by whatever holds
 	// it. InvalidId when the name is not declared.
 	spirv::Id valueStruct(const std::string& name);
+
+	// The members a struct has in a buffer (see StorageLayout), laid out the way Metal lays it out.
+	StorageLayout storageLayoutFor(const StructDecl& decl) const;
 
 	// The member types of a struct, where each one starts in a buffer, and the
 	// struct's own size, laid out the way Metal lays it out. False when the name

@@ -95,6 +95,86 @@ VectorLayout memberLayout(const Type& type, const TranslationUnit* unit) {
 	return layout;
 }
 
+FieldPlacement placeFields(const StructDecl& decl, const std::function<FieldExtent(const StructField&)>& memberOf) {
+	FieldPlacement placement;
+	placement.offsets.resize(decl.fields.size());
+	uint64_t offset = 0;
+	const auto align = [](uint64_t value, uint32_t alignment) { return (value + alignment - 1) / alignment * alignment; };
+	for (size_t i = 0; i < decl.fields.size();) {
+		const StructField& first = decl.fields[i];
+		if (first.unionId == 0) {
+			const FieldExtent member = memberOf(first);
+			offset = align(offset, member.alignment);
+			placement.offsets[i++] = offset;
+			offset += member.size;
+			placement.alignment = std::max(placement.alignment, member.alignment);
+			continue;
+		}
+
+		size_t end = i;
+		uint32_t unionAlignment = 1;
+		while (end < decl.fields.size() && decl.fields[end].unionId == first.unionId) {
+			unionAlignment = std::max(unionAlignment, memberOf(decl.fields[end++]).alignment);
+		}
+		const uint64_t start = align(offset, unionAlignment);
+		uint64_t unionEnd = start;
+		for (size_t alternative = i; alternative < end;) {
+			uint64_t cursor = start;
+			uint32_t alternativeAlignment = 1;
+			for (; alternative < end && decl.fields[alternative].alternative == decl.fields[i].alternative; ++alternative) {
+				const FieldExtent member = memberOf(decl.fields[alternative]);
+				cursor = align(cursor, member.alignment);
+				placement.offsets[alternative] = cursor;
+				cursor += member.size;
+				alternativeAlignment = std::max(alternativeAlignment, member.alignment);
+			}
+			unionEnd = std::max(unionEnd, align(cursor, alternativeAlignment));
+			i = alternative;
+		}
+		offset = align(unionEnd, unionAlignment);
+		placement.alignment = std::max(placement.alignment, unionAlignment);
+	}
+	placement.size = align(offset, placement.alignment);
+	return placement;
+}
+
+StorageLayout storageLayoutOf(const StructDecl& decl, const std::function<FieldExtent(const StructField&)>& memberOf) {
+	const FieldPlacement placed = placeFields(decl, memberOf);
+	StorageLayout layout;
+	layout.size = placed.size;
+	layout.alignment = placed.alignment;
+	layout.memberOf.resize(decl.fields.size());
+	layout.inSlot.assign(decl.fields.size(), 0);
+	for (size_t i = 0; i < decl.fields.size();) {
+		const StructField& field = decl.fields[i];
+		if (field.unionId == 0) {
+			layout.memberOf[i] = layout.members.size();
+			layout.members.push_back(field);
+			layout.offsets.push_back(placed.offsets[i++]);
+			continue;
+		}
+
+		size_t end = i;
+		uint64_t start = placed.offsets[i];
+		uint64_t finish = start;
+		for (; end < decl.fields.size() && decl.fields[end].unionId == field.unionId; ++end) {
+			start = std::min(start, placed.offsets[end]);
+			finish = std::max(finish, placed.offsets[end] + memberOf(decl.fields[end]).size);
+		}
+		StructField slot;
+		slot.type.scalar = ScalarKind::UChar;
+		slot.type.arrayLength = static_cast<uint32_t>(finish - start);
+		slot.name = "";
+		for (; i < end; ++i) {
+			layout.memberOf[i] = layout.members.size();
+			layout.inSlot[i] = placed.offsets[i] - start;
+		}
+		layout.members.push_back(std::move(slot));
+		layout.offsets.push_back(start);
+	}
+	return layout;
+}
+
 namespace {
 
 // A struct's size and alignment, which a nested member and an array of it both take whole.
@@ -115,15 +195,12 @@ TypeLayout structLayoutOf(const std::string& name, const TranslationUnit& unit, 
 		throw CompileError("sizeof of \"" + name + "\" nests structs too deeply");
 	}
 
-	uint64_t offset = 0;
-	uint32_t alignment = 1;
-	for (const StructField& field: decl->fields) {
+	const FieldPlacement placed = placeFields(*decl, [&](const StructField& field) {
 		const TypeLayout member = layoutOf(field.type, unit, depth + 1);
-		offset = (offset + member.alignment - 1) / member.alignment * member.alignment + member.size;
-		alignment = std::max(alignment, member.alignment);
-	}
+		return FieldExtent{ member.size, member.alignment };
+	});
 	// An empty struct is one byte, so two distinct objects have distinct addresses.
-	return { std::max<uint64_t>(1, (offset + alignment - 1) / alignment * alignment), alignment };
+	return { std::max<uint64_t>(1, placed.size), placed.alignment };
 }
 
 TypeLayout layoutOf(const Type& type, const TranslationUnit& unit, unsigned depth) {

@@ -42,93 +42,153 @@ void Parser::parseStructBody(StructDecl& decl) {
 	// Holds the bare names of the member types, once there is one, so the fields after it can spell them.
 	std::optional<LocalScope> memberScope;
 	while (!at(TokenKind::RBrace) && !at(TokenKind::EndOfFile)) {
-		if (atStructMemberType()) {
-			if (!memberScope) {
-				memberScope.emplace(*this);
-			}
-			parseStructMemberType(decl);
-			continue;
-		}
-		if (parseStructFunction(decl)) {
-			continue;
-		}
-
-		// "float x, y;" : each declarator after the first starts from the type
-		// before the first one's stars, and has its own attributes.
-		Type base;
-		// A texture or sampler member is lowered as a thread pointer only: a struct of them is a set of names for
-		// descriptors, resolved while compiling (see the emitter's resource structs).
-		const Type shared = parseType(true, false, &base);
-		for (bool first = true;; first = false) {
-			StructField field;
-			field.type = shared;
-			if (!first) {
-				field.type = base;
-				parseDeclaratorStars(field.type);
-			}
-			expectFieldName(field.name);
-			if (field.type.isStatic) {
-				throw CompileError("a static data member is not supported (\"" + field.name + "\" in \""
-					+ decl.name + "\")");
-			}
-			if (at(TokenKind::LParen)) {
-				throw CompileError("a member function is not lowered yet (\"" + field.name + "\" in \"" + decl.name + "\")");
-			}
-			if (field.name == "operator") {
-				throw CompileError("an operator overload is not lowered (in \"" + decl.name + "\")");
-			}
-			if (field.type.isPointer && (!first || at(TokenKind::Comma))) {
-				throw CompileError("a pointer member (\"" + field.name + "\" in \"" + decl.name + "\") declared "
-					"with several declarators is not lowered yet; declare each on its own line");
-			}
-
-			// The brackets before the name, as in "float[2] a;", are not C++, and
-			// would otherwise be joined or dropped by the suffix read below.
-			if (field.type.arrayLength && !field.type.isStdArray) {
-				throw CompileError("the array member \"" + field.name + "\" of \"" + decl.name
-					+ "\" puts its length before the name; write the length after it, as in float a[2]");
-			}
-			if (field.type.isStdArray && !field.type.isPointer && at(TokenKind::LBracket)
-				&& lookahead().kind != TokenKind::LBracket) {
-				throw CompileError("the member \"" + field.name + "\" of \"" + decl.name
-					+ "\" is an array of array<T, N>, which is not lowered");
-			}
-			if (field.type.isStdArray && field.type.isPointer) {
-				throw CompileError("the member \"" + field.name + "\" of \"" + decl.name
-					+ "\" is a pointer to array<T, N>, which is not lowered");
-			}
-			if (field.type.isStdArray ? false : parseArrayDimensions(field.type)) {
-				throw CompileError("the array member \"" + field.name + "\" of \"" + decl.name
-					+ "\" needs a length: a member cannot be an array of unknown size");
-			}
-
-			// An attribute list and an array suffix both open with a bracket, but an
-			// attribute list opens with two, which is what tells them apart.
-			const bool arrayBeforeAttributes = field.type.arrayLength.has_value();
-			if (at(TokenKind::LBracket) && lookahead().kind == TokenKind::LBracket) {
-				field.attributes = parseFieldAttributes();
-				// Apple's grammar puts the length of a [[clip_distance]] array after the attribute and
-				// refuses "float c[2] [[clip_distance]]" ("attribute cannot be applied to types").
-				if (arrayBeforeAttributes && field.attributes.clipDistance) {
-					throw CompileError("the array member \"" + field.name + "\" of \"" + decl.name
-						+ "\" has [[clip_distance]] after its length; write the length after the attribute, "
-						"as float " + field.name + " [[clip_distance]] [N]");
-				}
-				if (!arrayBeforeAttributes && parseArrayDimensions(field.type)) {
-					throw CompileError("the array member \"" + field.name + "\" of \"" + decl.name
-						+ "\" needs a length: a member cannot be an array of unknown size");
-				}
-			}
-			decl.fields.push_back(std::move(field));
-			if (!match(TokenKind::Comma)) {
-				break;
-			}
-		}
-
-		match(TokenKind::Semicolon);
+		parseStructItem(decl, memberScope);
 	}
 
 	expect(TokenKind::RBrace, "to close a struct body");
+}
+
+// One member declaration of a struct body: a member type, a function, an anonymous union, or fields.
+// memberScope holds the bare names of the member types, once there is one, so the fields after it can spell them.
+void Parser::parseStructItem(StructDecl& decl, std::optional<LocalScope>& memberScope) {
+	if (atAnonymousAggregate()) {
+		parseAnonymousAggregate(decl, memberScope, false);
+		return;
+	}
+	if (atStructMemberType()) {
+		if (!memberScope) {
+			memberScope.emplace(*this);
+		}
+		parseStructMemberType(decl);
+		return;
+	}
+	if (parseStructFunction(decl)) {
+		return;
+	}
+
+	// "float x, y;" : each declarator after the first starts from the type
+	// before the first one's stars, and has its own attributes.
+	Type base;
+	// A texture or sampler member is lowered as a thread pointer only: a struct of them is a set of names for
+	// descriptors, resolved while compiling (see the emitter's resource structs).
+	const Type shared = parseType(true, false, &base);
+	for (bool first = true;; first = false) {
+		StructField field;
+		field.type = shared;
+		if (!first) {
+			field.type = base;
+			parseDeclaratorStars(field.type);
+		}
+		expectFieldName(field.name);
+		if (field.type.isStatic) {
+			throw CompileError("a static data member is not supported (\"" + field.name + "\" in \""
+				+ decl.name + "\")");
+		}
+		if (at(TokenKind::LParen)) {
+			throw CompileError("a member function is not lowered yet (\"" + field.name + "\" in \"" + decl.name + "\")");
+		}
+		if (field.name == "operator") {
+			throw CompileError("an operator overload is not lowered (in \"" + decl.name + "\")");
+		}
+		if (field.type.isPointer && (!first || at(TokenKind::Comma))) {
+			throw CompileError("a pointer member (\"" + field.name + "\" in \"" + decl.name + "\") declared "
+				"with several declarators is not lowered yet; declare each on its own line");
+		}
+
+		// The brackets before the name, as in "float[2] a;", are not C++, and
+		// would otherwise be joined or dropped by the suffix read below.
+		if (field.type.arrayLength && !field.type.isStdArray) {
+			throw CompileError("the array member \"" + field.name + "\" of \"" + decl.name
+				+ "\" puts its length before the name; write the length after it, as in float a[2]");
+		}
+		if (field.type.isStdArray && !field.type.isPointer && at(TokenKind::LBracket)
+			&& lookahead().kind != TokenKind::LBracket) {
+			throw CompileError("the member \"" + field.name + "\" of \"" + decl.name
+				+ "\" is an array of array<T, N>, which is not lowered");
+		}
+		if (field.type.isStdArray && field.type.isPointer) {
+			throw CompileError("the member \"" + field.name + "\" of \"" + decl.name
+				+ "\" is a pointer to array<T, N>, which is not lowered");
+		}
+		if (field.type.isStdArray ? false : parseArrayDimensions(field.type)) {
+			throw CompileError("the array member \"" + field.name + "\" of \"" + decl.name
+				+ "\" needs a length: a member cannot be an array of unknown size");
+		}
+
+		// An attribute list and an array suffix both open with a bracket, but an
+		// attribute list opens with two, which is what tells them apart.
+		const bool arrayBeforeAttributes = field.type.arrayLength.has_value();
+		if (at(TokenKind::LBracket) && lookahead().kind == TokenKind::LBracket) {
+			field.attributes = parseFieldAttributes();
+			// Apple's grammar puts the length of a [[clip_distance]] array after the attribute and
+			// refuses "float c[2] [[clip_distance]]" ("attribute cannot be applied to types").
+			if (arrayBeforeAttributes && field.attributes.clipDistance) {
+				throw CompileError("the array member \"" + field.name + "\" of \"" + decl.name
+					+ "\" has [[clip_distance]] after its length; write the length after the attribute, "
+					"as float " + field.name + " [[clip_distance]] [N]");
+			}
+			if (!arrayBeforeAttributes && parseArrayDimensions(field.type)) {
+				throw CompileError("the array member \"" + field.name + "\" of \"" + decl.name
+					+ "\" needs a length: a member cannot be an array of unknown size");
+			}
+		}
+		decl.fields.push_back(std::move(field));
+		if (!match(TokenKind::Comma)) {
+			break;
+		}
+	}
+
+	match(TokenKind::Semicolon);
+}
+
+// "[__extension__] union { ... };" or "struct { ... };" in a struct body, without a declarator.
+bool Parser::atAnonymousAggregate() const {
+	const size_t keyword = atKeyword("__extension__") ? 1 : 0;
+	return (lookahead(keyword).kind == TokenKind::Identifier
+		&& (lookahead(keyword).text == "union" || lookahead(keyword).text == "struct"))
+		&& lookahead(keyword + 1).kind == TokenKind::LBrace;
+}
+
+// An anonymous union's members become the struct's own fields, laid out over one another (see StructField). Each
+// declaration, or each anonymous struct, in the union is one alternative. An anonymous struct outside a union, a
+// union nested in a union, and a union with a declarator or a tag are not lowered.
+void Parser::parseAnonymousAggregate(StructDecl& decl, std::optional<LocalScope>& memberScope, bool inUnion) {
+	matchIdentifier("__extension__");
+	const bool isUnion = current().text == "union";
+	advance();
+	advance();
+	if (!isUnion && !inUnion) {
+		throw CompileError("an anonymous struct in the body of \"" + decl.name + "\" is not lowered; only an anonymous "
+			"struct inside an anonymous union is");
+	}
+	const uint32_t id = isUnion ? ++decl.unionCount : 0;
+	uint32_t alternatives = 0;
+	while (!at(TokenKind::RBrace) && !at(TokenKind::EndOfFile)) {
+		const size_t before = decl.fields.size();
+		const bool aggregate = atAnonymousAggregate();
+		if (aggregate) {
+			parseAnonymousAggregate(decl, memberScope, isUnion);
+		} else {
+			parseStructItem(decl, memberScope);
+		}
+		if (!isUnion) {
+			continue;
+		}
+		for (size_t i = before; i < decl.fields.size(); ++i) {
+			if (decl.fields[i].unionId != 0) {
+				throw CompileError("a union nested in the anonymous union of \"" + decl.name + "\" is not lowered");
+			}
+			decl.fields[i].unionId = id;
+			decl.fields[i].alternative = aggregate ? alternatives : alternatives + static_cast<uint32_t>(i - before);
+		}
+		alternatives += aggregate ? 1 : static_cast<uint32_t>(decl.fields.size() - before);
+	}
+	expect(TokenKind::RBrace, "to close a union body");
+	if (kind() == TokenKind::Identifier) {
+		throw CompileError("a union member with a declarator (\"" + std::string(current().text) + "\" in \"" + decl.name
+			+ "\") is not lowered; only an anonymous union is");
+	}
+	expect(TokenKind::Semicolon, "after a union in a struct body");
 }
 
 // The number of tokens of the attribute that starts "offset" tokens ahead, "__attribute__((...))" or "[[...]]", or

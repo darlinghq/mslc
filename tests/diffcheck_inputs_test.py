@@ -121,8 +121,14 @@ class Directives(unittest.TestCase):
         d = directives.parse("// RUN: grid=64 seed=2\n// DIFFCHECK: writes-zero\n// DIFFCHECK-RANGE: which 0 3\n"
                              "// DIFFCHECK-EXCLUDE: scratch reads uninitialised memory\nkernel void k() {}\n")
         self.assertEqual(d, {"run": {"grid": 64, "seed": 2}, "writes_zero": True,
-                             "exclude": {"scratch": "reads uninitialised memory"},
+                             "exclude": {"scratch": "reads uninitialised memory"}, "byte_layout": {},
                              "range": {"which": (0, 3)}, "float_range": {}, "ulp": {}, "texel": {}, "mips": {}, "unused": {}, "geometry": None, "indexes": None, "position": None, "depth": False})
+
+    def test_byte_layout_needs_a_reason(self):
+        self.assertEqual(directives.parse("// DIFFCHECK-BYTE-LAYOUT: in a union is bytes\n")["byte_layout"],
+                         {"in": "a union is bytes"})
+        with self.assertRaises(ValueError):
+            directives.parse("// DIFFCHECK-BYTE-LAYOUT: in\n")
 
     def test_mips(self):
         self.assertEqual(directives.parse("// DIFFCHECK-MIPS: a 2\n// DIFFCHECK-MIPS: b 3\n")["mips"], {"a": 2, "b": 3})

@@ -18,7 +18,7 @@ DRIVER = os.path.join(HERE, "..", "tools", "diffcheck", "diffcheck.py")
 
 
 def kernel(name):
-    return os.path.join(HERE, "diffcheck", name)
+    return name if os.path.isabs(name) else os.path.join(HERE, "diffcheck", name)
 
 
 def run(name, *extra):
@@ -78,6 +78,22 @@ assert rc == 0 and data["results"][0]["status"] == "matched", (rc, out)
 rc, out, data = run("excluded_first_kernel.metal")
 assert rc == 0 and data["results"][0]["excluded"].keys() == {"junk"}, (rc, out)
 assert all(c["negative_control"] for c in data["results"][0]["cases"])
+
+# A buffer whose mslc layout differs by design (an anonymous union is bytes there) is compared by what the kernel
+# reads from it. The negative control runs; a corrupted output is a mismatch; and without the directive the
+# scalar layouts are a reflection mismatch, so the directive is what lets the comparison happen.
+UNION = os.path.join(HERE, "probes", "types", "union_anonymous_members_read_write.metal")
+rc, out, data = run(UNION)
+assert rc == 0 and data["results"][0]["status"] == "matched", (rc, out)
+assert all(c["negative_control"] for c in data["results"][0]["cases"])
+rc, out, data = run(UNION, "--corrupt-mslc", "out:8")
+assert rc == 1 and data["results"][0]["status"] == "mismatched", (rc, out)
+with tempfile.TemporaryDirectory() as d:
+    bare = os.path.join(d, "bare.metal")
+    open(bare, "w").write("".join(l for l in open(UNION) if "DIFFCHECK-BYTE-LAYOUT" not in l))
+    r = subprocess.run([sys.executable, DRIVER, bare, "--mslc", mslc, "--metalhost", metalhost, "--vkhost", vkhost],
+                       capture_output=True, text=True)
+    assert r.returncode == 1 and "reflection-mismatch" in r.stdout, r.stdout
 
 # The same range given on the command line, for a file one does not edit; a malformed one is refused.
 rc, out, data = run("range_flag_kernel.metal", "--range", "idx=0:127")
