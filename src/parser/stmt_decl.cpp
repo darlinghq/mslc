@@ -443,7 +443,7 @@ StatementPtr Parser::parseStatement() {
 					throw CompileError("an array cannot be declared with auto; write the element type");
 				}
 				deduceLength = parseArrayDimensions(declaration.type);
-				if (deduceLength && !at(TokenKind::Assign)) {
+				if (deduceLength && !at(TokenKind::Assign) && !at(TokenKind::LBrace)) {
 					throw CompileError("the array \"" + declaration.name + "\" has no size and needs an initialiser list");
 				}
 			}

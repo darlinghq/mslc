@@ -1445,3 +1445,7 @@ Apple accepts, and mslc refuses (each a loud error):
   or merged by OpPhi under Vulkan 1.3, which is why only the single-terminal-return form can be inlined.
 - A unit that declares operator functions reads the operands of every operator expression for a struct type, and an
   operand that is a call among overloads differing in return type is then refused where it was not.
+- An empty brace initialiser with a deduced length (`float d[]{};`, `float d[] = {};`) is refused ("has no size and needs an
+  initialiser list"). Apple accepts it as a zero-length array; mslc has no zero-length array type.
+- Other deduced-length brace forms Apple accepts and mslc refuses loudly: brace elision (`float m[][2]{1,2,3,4}`,
+  `S w[]{1,2,3,4}`), a deduced array in a for-init (`for (float w[]{1,2};;)`), and `threadgroup float w[]{1,2}`.
