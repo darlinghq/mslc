@@ -37,6 +37,8 @@ FunctionDecl instantiateTemplate(const FunctionTemplate& declaration,
 // The default of template parameter "index", read under the arguments bound before it.
 TemplateArgument templateDefault(const FunctionTemplate& declaration, size_t index,
 	const std::vector<TemplateArgument>& bound);
+// Whether a non-type template argument is a value its parameter's type can hold.
+bool fitsNonTypeTemplateConstant(ScalarKind kind, int64_t value);
 
 // A function template's instance names an instance of a class template that the file has not made. The
 // parser that reads the instance cannot declare it, so compile parses again with the seed made up front.
@@ -633,6 +635,17 @@ private:
 	void requireOperatorSignature(const FunctionDecl& decl, const std::string& quoted, bool member);
 	void parseTemplateDeclaration();
 	void parseExplicitInstantiation();
+	void parseFunctionTypeTypedef();
+	// "typedef decltype(entry<args>) name;", kept as written until the templates can be instantiated.
+	struct FunctionTypedef {
+		std::set<std::string> candidateNames;
+		std::vector<TemplateArgument> arguments;
+		std::string spelled;
+		size_t line = 0;
+		std::optional<FunctionDecl> signature;
+	};
+	std::map<std::string, FunctionTypedef> _functionTypedefs;
+	const FunctionDecl& functionTypedefSignature(FunctionTypedef& typedefinition);
 	// Queued until end of parse() so template bodies have full tokens and class seeds.
 	struct PendingEntryInstantiation {
 		size_t slotIndex = 0, line = 0;
@@ -642,6 +655,7 @@ private:
 		Type returnType;
 		std::vector<TemplateArgument> explicitArgs;
 		std::vector<Parameter> parameters;
+		std::string functionTypedef;
 	};
 	std::set<std::string> _entryTemplateNames, _helperNames;
 	std::vector<PendingEntryInstantiation> _pendingEntryInstantiations;

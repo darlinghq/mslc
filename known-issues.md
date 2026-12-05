@@ -1445,3 +1445,18 @@ Apple accepts, and mslc refuses (each a loud error):
   or merged by OpPhi under Vulkan 1.3, which is why only the single-terminal-return form can be inlined.
 - A unit that declares operator functions reads the operands of every operator expression for a struct type, and an
   operand that is a call among overloads differing in return type is then refused where it was not.
+
+## `typedef decltype(...)` is lowered only for an entry-point template (#481)
+
+`typedef decltype(k<args>) k_t;` followed by `template [[host_name("n")]] kernel k_t k<args>;` is lowered: the
+typedef stands for the specialisation's parameter list, and each instantiation must match its own specialisation,
+as on Apple. A `decltype` of an expression, a helper or a non-entry template, a decltype used as an ordinary type, and a
+function typedef used anywhere but an explicit instantiation are refused. The ggml kernels that use this pattern still
+stop on other constructs in their bodies (a cast to a qualified type). Tests: `tests/probes/templates/template_decltype_typedef_*`.
+
+Also recorded under #481, both pre-existing or adjacent:
+
+- A specialisation instantiated twice under two host names is accepted
+  (`template [[host_name("x")]] kernel void k<float,2>(...); template [[host_name("y")]] kernel void k<float,2>(...);`).
+  Apple rejects the duplicate explicit instantiation; mslc emits two entry points.
+- A function typedef used as a pointer parameter type (`t* p`) gives an unrelated pointer-parameter message.

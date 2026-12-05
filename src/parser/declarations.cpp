@@ -439,6 +439,10 @@ ExpressionPtr Parser::parseInitializerList() {
 // place for, and a typedef that declares several names is reported rather than
 // read as the first.
 void Parser::parseTypedef() {
+	if (at(TokenKind::Identifier) && current().text == "decltype") {
+		parseFunctionTypeTypedef();
+		return;
+	}
 	Type target;
 	std::string enumTag;
 	bool isEnum = false;

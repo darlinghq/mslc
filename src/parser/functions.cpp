@@ -614,13 +614,13 @@ void Parser::checkUniqueResourceSlots(const FunctionDecl& decl) const {
 	}
 }
 
-namespace {
-
 bool fitsNonTypeTemplateConstant(ScalarKind kind, int64_t value) {
 	if (kind == ScalarKind::Bool) { return value == 0 || value == 1; }
 	int64_t low = 0, high = 0;
 	return integerRange(kind, low, high) && value >= low && value <= high;
 }
+
+namespace {
 
 bool sameFullType(Type lhs, Type rhs, bool checkTopConst) {
 	if (!checkTopConst && !lhs.isPointer) { lhs.isConst = false; }
@@ -689,7 +689,15 @@ bool Parser::deduceEntryArguments(const FunctionTemplate& tmpl, const FunctionDe
 }
 
 void Parser::resolveEntryInstantiations() {
-	for (const PendingEntryInstantiation& pending: _pendingEntryInstantiations) {
+	for (auto& [name, typedefinition]: _functionTypedefs) {
+		functionTypedefSignature(typedefinition);
+	}
+	for (PendingEntryInstantiation& pending: _pendingEntryInstantiations) {
+		if (!pending.functionTypedef.empty()) {
+			const FunctionDecl& signature = functionTypedefSignature(_functionTypedefs.at(pending.functionTypedef));
+			pending.returnType = signature.returnType;
+			pending.parameters = signature.parameters;
+		}
 		for (size_t i = 0; i < _unit.functions.size(); ++i) {
 			if (i != pending.slotIndex && _unit.functions[i].name == pending.hostName) {
 				throw CompileError("two entry points are named \"" + pending.hostName + "\"; entry points are identified by name, so the names must differ");

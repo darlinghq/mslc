@@ -246,6 +246,98 @@ std::string Parser::readTemplateFunction(FunctionTemplate& declaration, size_t h
 	return name;
 }
 
+// "typedef decltype(entry<args>) name;" after "typedef": the function type of one specialisation of an
+// entry-point template. Its only use is the type of an explicit instantiation ("template [[host_name]] kernel
+// name entry<args>;"), where it stands for the parameter list, so that is all that is kept. A decltype of
+// anything else (an expression, a helper) is refused rather than guessed.
+void Parser::parseFunctionTypeTypedef() {
+	advance();
+	expect(TokenKind::LParen, "after decltype");
+	QualifiedName spelled;
+	if (!peekQualifiedName(spelled) || lookahead(spelled.tokens).kind != TokenKind::Less) {
+		throw CompileError("a typedef of decltype is lowered only for an entry-point template and its arguments, "
+			"as in decltype(kernel_name<float, 1>)");
+	}
+	for (size_t i = 0; i < spelled.tokens; ++i) {
+		advance();
+	}
+	const std::string spelledText = (spelled.global ? "::" : "") + joinParts(spelled.parts, 0, spelled.parts.size());
+	std::vector<std::string> alternatives;
+	std::set<std::string> candidateNames { resolveName(spelled, &alternatives) };
+	candidateNames.insert(alternatives.begin(), alternatives.end());
+	if (std::none_of(candidateNames.begin(), candidateNames.end(),
+		[&](const std::string& each) { return _entryTemplateNames.count(each) != 0; })) {
+		throw CompileError("a typedef of decltype(\"" + spelledText + "<...>\") is lowered only for an "
+			"entry-point template, and \"" + spelledText + "\" is not one");
+	}
+	std::vector<TemplateArgument> explicitArgs;
+	advance();
+	if (!at(TokenKind::Greater) && !at(TokenKind::ShiftRight)) {
+		do { explicitArgs.push_back(parseTemplateArgument()); } while (match(TokenKind::Comma));
+	}
+	closeAngle(("to close the template arguments of \"" + spelledText + "\"").c_str());
+	expect(TokenKind::RParen, "to close decltype");
+	if (kind() != TokenKind::Identifier) {
+		throw CompileError("expected a typedef name after decltype(...)");
+	}
+	const size_t line = this->line();
+	const std::string name = qualify(std::string(advance().text));
+	expect(TokenKind::Semicolon, "after a typedef of decltype");
+
+	declareName(name, "typedef");
+	_functionTypedefs[name] = { std::move(candidateNames), std::move(explicitArgs), spelledText, line, std::nullopt };
+}
+
+// The signature a decltype typedef names, read from the entry template once every template is known
+// (the templates hold no tokens to instantiate from until the file ends).
+const FunctionDecl& Parser::functionTypedefSignature(FunctionTypedef& typedefinition) {
+	if (typedefinition.signature) {
+		return *typedefinition.signature;
+	}
+	const std::string& spelledText = typedefinition.spelled;
+	std::optional<FunctionDecl> chosen;
+	for (const FunctionTemplate& tmpl: _unit.entryTemplates) {
+		if (!typedefinition.candidateNames.count(tmpl.name) || typedefinition.arguments.size() > tmpl.parameters.size()) {
+			continue;
+		}
+		std::vector<TemplateArgument> arguments(tmpl.parameters.size());
+		bool fits = true;
+		for (size_t i = 0; i < tmpl.parameters.size() && fits; ++i) {
+			const TemplateParameter& parameter = tmpl.parameters[i];
+			if (i < typedefinition.arguments.size()) {
+				arguments[i] = typedefinition.arguments[i];
+				fits = arguments[i].isType == parameter.isType
+					&& (parameter.isType || fitsNonTypeTemplateConstant(parameter.kind, arguments[i].value));
+			} else if (parameter.hasDefault) {
+				try {
+					arguments[i] = templateDefault(tmpl, i, arguments);
+				} catch (const SubstitutionFailure&) {
+					fits = false;
+				}
+			} else {
+				fits = false;
+			}
+		}
+		if (!fits) {
+			continue;
+		}
+		try {
+			FunctionDecl signature = instantiateTemplate(tmpl, arguments, false);
+			if (chosen) {
+				throw CompileError("decltype(\"" + spelledText + "<...>\") names more than one entry-point template");
+			}
+			chosen = std::move(signature);
+		} catch (const SubstitutionFailure&) {
+		}
+	}
+	if (!chosen) {
+		throw CompileError("decltype(\"" + spelledText + "<...>\") at line " + std::to_string(typedefinition.line)
+			+ " does not name an entry-point template that these arguments fully specify");
+	}
+	typedefinition.signature = std::move(chosen);
+	return *typedefinition.signature;
+}
+
 // "template RET name<arguments>(parameters);" of a helper function template, or
 // "template [[host_name("...")]] stage RET name<arguments>(parameters);" of an entry point.
 // Entry-point instantiations are queued and lowered into _unit.functions at the end of parse().
@@ -286,7 +378,17 @@ void Parser::parseExplicitInstantiation() {
 		if (atKeyword("inline") || atKeyword("static") || atKeyword("constexpr") || at(TokenKind::LBracket) || atKeyword("auto")) {
 			throw CompileError("invalid specifier or attribute in an explicit template instantiation");
 		}
-		const Type returnType = parseType();
+		// "template kernel name_t entry<args>;": the type is a decltype typedef, and stands for the parameter list.
+		std::string functionType;
+		QualifiedName typeSpelled;
+		if (kind() == TokenKind::Identifier && peekQualifiedName(typeSpelled)) {
+			const auto found = _functionTypedefs.find(resolveName(typeSpelled));
+			if (found != _functionTypedefs.end()) {
+				functionType = found->first;
+				for (size_t i = 0; i < typeSpelled.tokens; ++i) { advance(); }
+			}
+		}
+		const Type returnType = functionType.empty() ? parseType() : Type();
 		QualifiedName spelled;
 		if (!peekQualifiedName(spelled)) { throw CompileError("expected a function template name in an explicit template instantiation"); }
 		for (size_t i = 0; i < spelled.tokens; ++i) { advance(); }
@@ -305,9 +407,9 @@ void Parser::parseExplicitInstantiation() {
 			}
 			closeAngle(("to close explicit template arguments of \"" + spelledText + "\"").c_str());
 		}
-		expect(TokenKind::LParen, "to open the parameters of an explicit template instantiation");
 		std::vector<Parameter> instParams;
-		{
+		if (functionType.empty()) {
+			expect(TokenKind::LParen, "to open the parameters of an explicit template instantiation");
 			const LocalScope parameters(*this);
 			parseEntryParameterList(instParams, "explicit instantiation \"" + spelledText + "\"", true);
 		}
@@ -317,7 +419,7 @@ void Parser::parseExplicitInstantiation() {
 		}
 		expect(TokenKind::Semicolon, "after an explicit template instantiation");
 		_pendingEntryInstantiations.push_back({ _unit.functions.size(), startLine, stage, *hostName,
-			spelledText, std::move(candidateNames), returnType, std::move(explicitArgs), std::move(instParams) });
+			spelledText, std::move(candidateNames), returnType, std::move(explicitArgs), std::move(instParams), functionType });
 		_unit.functions.push_back({ stage, {}, std::move(*hostName), {}, {}, startLine });
 		return;
 	}
