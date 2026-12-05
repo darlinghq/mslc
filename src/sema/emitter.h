@@ -560,6 +560,7 @@ uint32_t descriptorSet() const {
 	};
 	ArithmeticConversion usualArithmeticConversion(Id leftType, Id rightType);
 	Id emitMatrixProduct(BinaryOperator op, Id left, Id right);
+	Id emitMatrixElementwise(BinaryOperator op, Id left, Id right);
 	Id emitUnary(const Expression& expression);
 	Id emitUnaryOperation(UnaryOperator op, Id operand, Id type);
 	void emitReferenceDeclaration(const VariableDeclaration& declaration);

@@ -1445,3 +1445,12 @@ Apple accepts, and mslc refuses (each a loud error):
   or merged by OpPhi under Vulkan 1.3, which is why only the single-terminal-return form can be inlined.
 - A unit that declares operator functions reads the operands of every operator expression for a struct type, and an
   operand that is a call among overloads differing in return type is then refused where it was not.
+
+## Matrix arithmetic beyond *, +, - and / by a scalar (#482)
+
+`m + m`, `m - m` (one type), `m / s` (the matrix's own component type, not an int or a half beside a float matrix),
+`m += m`, `m -= m` and `m /= s` (the scalar converts, as for `*=`) are lowered column by column. Apple rejects the
+rest, and mslc rejects them with its own message: unary `-` and `+`, `m + s`, `m - s`, `s / m`, `m / m`, `m == m`,
+`m != m`, `m *= m`, `m /= m`, `++m` and `--m`, and two matrices of different component types. Nothing Apple accepts on a
+matrix is left unlowered by this list. The `/` and `/=` forms use the vector divide per column, so they carry the
+divide rounding of #389 for half.

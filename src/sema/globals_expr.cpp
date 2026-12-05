@@ -286,6 +286,9 @@ Id Emitter::emitStep(const Expression& expression, bool wantValue) {
 	if (target && target->scalar == ScalarKind::Bool && !target->isPointer) {
 		throw CompileError("++ and -- do not apply to a bool");
 	}
+	if (target && target->isMatrix() && !target->isPointer) {
+		throw CompileError("++ and -- do not apply to a matrix; Apple rejects them");
+	}
 	Expression one;
 	one.kind = ExpressionKind::IntLiteral;
 	one.intValue = 1;

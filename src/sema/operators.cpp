@@ -628,19 +628,55 @@ Id Emitter::emitVectorComparison(BinaryOperator op, Id left, Id right) {
 		_types.isSignedInt(operandType)), resultType, { left, right });
 }
 
-// A product with a matrix on at least one side. SPIR-V has an opcode per
-// shape, and each needs its operands to agree in component type and in the
-// dimension the product runs over, so anything else is reported.
-Id Emitter::emitMatrixProduct(BinaryOperator op, Id left, Id right) {
-	if (op != BinaryOperator::Multiply) {
-		throw CompileError("only * is lowered with a matrix operand; any other operator on a "
-			"matrix is not lowered yet");
-	}
-
+// The operators Apple accepts on a matrix besides *: matrix + matrix and
+// matrix - matrix of one type, and matrix / scalar of the matrix's own component
+// type. SPIR-V has no opcode for them, so each column is operated on as a vector
+// and the result is rebuilt. Everything else (unary -, matrix + scalar, scalar /
+// matrix, matrix / matrix, ==, mixed types) is rejected by Apple and stays an error.
+Id Emitter::emitMatrixElementwise(BinaryOperator op, Id left, Id right) {
 	const Id leftType = _builder.typeOf(left);
 	const Id rightType = _builder.typeOf(right);
 	const auto* leftMatrix = _types.matrixInfo(leftType);
 	const auto* rightMatrix = _types.matrixInfo(rightType);
+
+	const bool isSum = op == BinaryOperator::Add || op == BinaryOperator::Subtract;
+	const bool isQuotient = op == BinaryOperator::Divide;
+	if (isSum) {
+		if (!leftMatrix || leftType != rightType) {
+			throw CompileError("a matrix is added to or subtracted from a matrix of the same type only");
+		}
+	} else if (isQuotient) {
+		if (!leftMatrix || rightMatrix || rightType != _types.scalar(leftMatrix->scalar)) {
+			throw CompileError("a matrix is divided by a scalar of its own component type only");
+		}
+	} else {
+		throw CompileError("only *, + and - between matrices, and / by a scalar, are lowered with a "
+			"matrix operand; any other operator on a matrix is not lowered yet");
+	}
+
+	std::vector<Id> columns;
+	for (uint32_t column = 0; column < leftMatrix->columns; ++column) {
+		const Id leftColumn = _builder.emitTyped(spirv::OpCompositeExtract, leftMatrix->column, { left, column });
+		const Id rightColumn = isSum
+			? _builder.emitTyped(spirv::OpCompositeExtract, leftMatrix->column, { right, column })
+			: right;
+		columns.push_back(emitBinaryOperation(op, leftColumn, rightColumn));
+	}
+	return _builder.emitTyped(spirv::OpCompositeConstruct, leftType, columns);
+}
+
+// A product with a matrix on at least one side. SPIR-V has an opcode per
+// shape, and each needs its operands to agree in component type and in the
+// dimension the product runs over, so anything else is reported.
+Id Emitter::emitMatrixProduct(BinaryOperator op, Id left, Id right) {
+	const Id leftType = _builder.typeOf(left);
+	const Id rightType = _builder.typeOf(right);
+	const auto* leftMatrix = _types.matrixInfo(leftType);
+	const auto* rightMatrix = _types.matrixInfo(rightType);
+
+	if (op != BinaryOperator::Multiply) {
+		return emitMatrixElementwise(op, left, right);
+	}
 	const std::string mismatch = "the operands of a matrix product do not match: the "
 		"columns of the left have to equal the rows of the right, in the same component type";
 
@@ -730,10 +766,14 @@ Id Emitter::emitCompoundOperation(BinaryOperator op, Id current, Id value) {
 	// matrix's component type, and takes a matrix only on the right of a
 	// vector ("v *= m"). A matrix times a matrix is not accepted in place.
 	if (targetMatrix) {
-		if (_types.matrixInfo(valueType) || valueWidth > 1) {
-			throw CompileError("operator " + spelled + " takes a scalar on the right of a matrix");
+		const bool sum = op == BinaryOperator::Add || op == BinaryOperator::Subtract;
+		if (_types.matrixInfo(valueType) ? !sum : valueWidth > 1) {
+			throw CompileError("operator " + spelled + " takes a scalar on the right of a matrix "
+				"(or, for += and -=, a matrix of the same type)");
 		}
-		value = convert(value, valueType, _types.scalar(targetMatrix->scalar));
+		if (!_types.matrixInfo(valueType)) {
+			value = convert(value, valueType, _types.scalar(targetMatrix->scalar));
+		}
 	} else if (_types.matrixInfo(valueType)) {
 		if (targetWidth == 1) {
 			throw CompileError("operator " + spelled + " cannot take a matrix on the right of a scalar");
