@@ -252,6 +252,7 @@ ExpressionPtr cloneExpression(const Expression& expression) {
 	copy->isDereference = expression.isDereference;
 	copy->isArrow = expression.isArrow;
 	copy->convertsOnly = expression.convertsOnly;
+	copy->isPointerCast = expression.isPointerCast;
 	copy->requireInteger = expression.requireInteger;
 	copy->stdlibBeside = expression.stdlibBeside;
 	copy->overloadNames = expression.overloadNames;

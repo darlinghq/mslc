@@ -315,6 +315,11 @@ bool Emitter::readOnlyRoot(const Expression& root) {
 	if (const Type* pointer = pointerMemberType(root)) {
 		return pointer->isConst || pointer->addressSpace == AddressSpace::Constant;
 	}
+	if (root.kind != ExpressionKind::Identifier && pointerForm(root)) {
+		// *(device const T*)p = v and *(p + 1) = v: the pointee the expression starts from decides,
+		// as a pointer local's does.
+		return pointerRoot(root)->readOnly;
+	}
 	if (root.kind != ExpressionKind::Identifier) {
 		return false;
 	}
@@ -477,9 +482,9 @@ void Emitter::emitAssignment(const Expression& left, const Expression& right,
 
 	const Expression* root = &storeRoot(left);
 	if (readOnlyRoot(*root)) {
-		throw CompileError("cannot store through \"" + (root->kind == ExpressionKind::Member
-			? root->memberName : root->name) + "\", which is in the "
-			"constant address space or declared const");
+		const std::string& placed = root->kind == ExpressionKind::Member ? root->memberName : root->name;
+		throw CompileError("cannot store through " + (placed.empty() ? std::string("a pointer expression")
+			: "\"" + placed + "\"") + ", which is in the constant address space or declared const");
 	}
 
 	// The right operand is sequenced before the left for = and for the compound operators (C++17, and Apple):

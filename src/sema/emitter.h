@@ -28,6 +28,8 @@ class Emitter {
 	Id _storedAddress = InvalidId;
 	std::deque<Expression> _pointerTemps;
 	std::map<const Expression*, const Expression*> _pointerTempOf;
+	// The pointee a C-style pointer cast names, as a binding, keyed by the cast expression.
+	std::map<const Expression*, Binding> _castRoots;
 	std::map<const Expression*, const Expression*> _arrowIndexed;
 	const Expression* vectorArrowAsIndex(const Expression& expression);
 	// Thread and threadgroup pointer locals (array_pointers.cpp): how many are declared, and the rewritten
@@ -822,6 +824,8 @@ uint32_t descriptorSet() const {
 	// buffer its name binds, checked against the parameter's address space.
 	bool pointerForm(const Expression& expression);
 	const Binding* pointerRoot(const Expression& expression);
+	const Binding* castRoot(const Expression& cast);
+	Id pointerCastValue(const Expression& cast);
 	Id pointerValueOf(const Binding& binding);
 	Binding pointerTempBinding(const Expression& expression);
 	bool hasSideEffects(const Expression& expression);

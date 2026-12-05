@@ -372,6 +372,10 @@ struct Expression {
 	// in Apple's compiler, where float3(v4) is accepted).
 	bool convertsOnly = false;
 
+	// Construct: a C-style cast to a device or constant pointer, (device T*)x. A pointer
+	// constructor such as "device T* p(0)" is a Construct of the same type and is not one.
+	bool isPointerCast = false;
+
 	// An offset operand rewritten from pointer arithmetic (p + n, p - n, p += n, &a[n]),
 	// which must evaluate to a scalar integer (or bool/unscoped enum), not a float or vector.
 	bool requireInteger = false;

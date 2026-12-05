@@ -146,6 +146,27 @@ pointer local without an address space, an array of pointers, a pointer to a poi
 comparison with `nullptr` or a null pointer, `*p++` on a kernel buffer pointer parameter (a pointer local takes it),
 a `bool` pointee on a buffer pointer, and a conditional whose arms assign or can trap on buffer pointers (both arms are evaluated).
 
+## Casts to device and constant pointers (#483)
+
+A C-style cast to a `device` or `constant` pointer is a pointer expression, lowered wherever a pointer local or a
+helper's pointer argument is: `(device const uint*)(buf + ref)`, `(device const float*)((device const char*)src + off)`,
+`*((device const half4*)(w + i))`, `((device S*)p)->m`, `auto q = (device T*)p`, `p = (device T*)q`, and a store
+through one. The operand is another device or constant pointer in the same address space (an OpBitcast between
+PhysicalStorageBuffer pointers: the address is kept, and a load or store carries the target's natural alignment, as
+Apple assumes) or a scalar integer (`(device const uint8_t*)p.in` with `ulong in`: OpConvertUToPtr of the integer widened
+to 64 bits). `tests/diffcheck/kernel/pointer_cast_forms.metal` and `pointer_cast_uses.metal` agree with Apple; the
+integer operand is checked by its disassembly, since the harness has no buffer address to pass.
+
+A load or store through a cast at a misaligned address (`*(device const ushort*)(r + 1)`) is emitted with the
+target's natural alignment. It is undefined in the source: Apple aligns the address down, lavapipe reads the true bytes.
+
+Not lowered, though Apple accepts them: a cast to a `thread` or `threadgroup` pointer (`(threadgroup float*)shmem`
+over a `[[threadgroup(0)]]` char argument, `(const thread char*)&local + 8`; Vulkan has no reinterpretation of
+Workgroup or Function storage), a pointer cast used as anything but a pointer (`(ulong)ptr`, a comparison with an integer),
+a bool, atomic or matrix pointee, a cast to `void*` or to a reference (`(device S&)*p`), and the named casts
+`reinterpret_cast<device T*>(p)` and `const_cast<device T*>(p)`. Apple refuses a cast between address spaces and
+from a float; so does mslc.
+
 ## Assignment sequencing follows C++17
 
 The right operand of `=` and of the compound operators is evaluated before the left (what Apple does), when either side

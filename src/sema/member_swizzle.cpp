@@ -122,9 +122,10 @@ const Expression* accessChain(const Expression& expression, std::string& outName
 
 
 const StructDecl* Emitter::structOf(const Expression& expression) {
-	if ((expression.kind == ExpressionKind::Binary || expression.kind == ExpressionKind::Unary)
+	if ((expression.kind == ExpressionKind::Binary || expression.kind == ExpressionKind::Unary
+			|| expression.kind == ExpressionKind::Construct)
 		&& pointerForm(expression)) {
-		// (p - 1)->m and (p++)->m: the struct the pointer points at.
+		// (p - 1)->m, (p++)->m and ((device S*)p)->m: the struct the pointer points at.
 		const std::string& name = pointerRoot(expression)->pointeeMsl.namedType;
 		return name.empty() ? nullptr : _unit.findStruct(name);
 	}

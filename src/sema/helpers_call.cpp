@@ -1181,6 +1181,9 @@ bool Emitter::pointerForm(const Expression& expression) {
 				|| (binding->second.isPointer && binding->second.isBuffer
 					&& binding->second.bufferPointeeType != InvalidId));
 	}
+	if (expression.kind == ExpressionKind::Construct && expression.isPointerCast) {
+		return expression.arguments.size() == 1;
+	}
 	if (expression.kind == ExpressionKind::Unary
 		&& expression.unaryOperator == UnaryOperator::AddressOf) {
 		const Expression& element = *expression.left;
@@ -1223,11 +1226,81 @@ const Binding* Emitter::pointerRoot(const Expression& expression) {
 				: pointerRoot(*expression.left->left);
 		case ExpressionKind::Conditional:
 			return pointerRoot(*expression.arguments[0]);
+		case ExpressionKind::Construct:
+			return expression.isPointerCast ? castRoot(expression) : nullptr;
 		case ExpressionKind::Binary:
 			return pointerRoot(pointerForm(*expression.left) ? *expression.left : *expression.right);
 		default:
 			return nullptr;
 	}
+}
+
+// The pointee a C-style pointer cast names, bound as a helper's pointer parameter of that type is.
+// Casting const away is C++'s to allow, so the target's own const decides whether it can write.
+const Binding* Emitter::castRoot(const Expression& cast) {
+	const auto known = _castRoots.find(&cast);
+	if (known != _castRoots.end()) {
+		return &known->second;
+	}
+	const Type& target = *cast.constructType;
+	if (target.isAtomic || (target.scalar == ScalarKind::Bool && target.namedType.empty())
+		|| (!target.namedType.empty() && !_unit.findStruct(target.namedType))
+		|| target.isMatrix()) {
+		throw CompileError("a cast to " + typeName(target) + " is not lowered: its pointee is an atomic, "
+			"a bool, a matrix or not a struct, scalar or vector");
+	}
+	Binding bound;
+	bound.pointeeType = bufferParamTypes(target).first;
+	bound.isPointer = true;
+	bound.storageClass = spirv::StorageClass::PhysicalStorageBuffer;
+	bound.structType = target.namedType.empty() ? nullptr : _unit.findStruct(target.namedType);
+	bound.elementPointer = true;
+	bound.readOnly = target.isConst || target.addressSpace == AddressSpace::Constant;
+	bound.pointeeMsl = target;
+	bound.pointeeMsl.isPointer = false;
+	bound.pointeeMsl.isConst = false;
+	return &_castRoots.emplace(&cast, std::move(bound)).first->second;
+}
+
+// The address a C-style cast to a device or constant pointer holds, as a pointer to the target's
+// storage form. A pointer operand keeps its address (Apple refuses a change of address space), an
+// integer operand is the address itself.
+Id Emitter::pointerCastValue(const Expression& cast) {
+	const Binding& to = *castRoot(cast);
+	const Type& target = *cast.constructType;
+	const Expression& operand = *cast.arguments[0];
+	const bool packed = to.pointeeMsl.isPacked;
+	const Id storage = packed
+		? _types.packedStorage(to.pointeeMsl.scalar, to.pointeeMsl.vectorWidth)
+		: to.pointeeType;
+	const Id pointerType = _types.pointer(spirv::StorageClass::PhysicalStorageBuffer, storage);
+
+	if (pointerForm(operand)) {
+		const Binding& from = *pointerRoot(operand);
+		if (from.pointeeMsl.addressSpace != target.addressSpace) {
+			throw CompileError("a cast from a pointer in the " + std::string(addressSpaceName(from.pointeeMsl.addressSpace))
+				+ " address space to one in the " + addressSpaceName(target.addressSpace)
+				+ " one converts between mismatching address spaces, which Metal rejects");
+		}
+		Parameter source;
+		source.type = from.pointeeMsl;
+		source.type.isPointer = true;
+		source.type.isConst = true;
+		source.name = "cast operand";
+		const Id address = bufferPointerArgument(operand, source, "the operand of a pointer cast");
+		return _builder.emitTyped(spirv::OpBitcast, pointerType, { address });
+	}
+
+	const Id value = emitExpression(operand);
+	const Id valueType = _builder.typeOf(value);
+	const std::optional<ScalarKind> valueKind = _types.scalarKindOf(valueType);
+	if (!valueKind || _types.vectorWidth(valueType) != 1 || !isIntegerKind(*valueKind)
+		|| *valueKind == ScalarKind::Bool) {
+		throw CompileError("the operand of a pointer cast is neither a pointer into a buffer nor a scalar "
+			"integer, so mslc has no address to read it as");
+	}
+	const Id u64 = _types.scalar(ScalarKind::ULong);
+	return _builder.emitTyped(spirv::OpConvertUToPtr, pointerType, { convert(value, valueType, u64) });
 }
 
 // The pointer a binding holds: a helper's parameter is the value itself, and a
@@ -1317,6 +1390,12 @@ Id Emitter::bufferPointerArgument(const Expression& argument, const Parameter& p
 					+ " address space and takes one");
 			}
 			root = &binding->second;
+			return;
+		}
+		if (expression.kind == ExpressionKind::Construct && expression.isPointerCast) {
+			// (device T*)operand: the operand's address read as a pointer to T.
+			base = pointerCastValue(expression);
+			root = castRoot(expression);
 			return;
 		}
 		if (expression.kind == ExpressionKind::Unary && isStep(expression.unaryOperator)) {
