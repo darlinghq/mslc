@@ -338,6 +338,19 @@ StatementPtr Parser::parseStatement() {
 		return statement;
 	}
 
+	// An asm statement with an empty string and no operands, a compiler barrier ANGLE puts at the top of a loop
+	// body, runs nothing, so it is the empty statement. Any other asm string is left to the expression parser,
+	// which refuses its string literal.
+	if ((atKeyword("asm") || atKeyword("__asm") || atKeyword("__asm__")) && lookahead().kind == TokenKind::LParen
+		&& lookahead(2).kind == TokenKind::StringLiteral && lookahead(2).text == "\"\""
+		&& lookahead(3).kind == TokenKind::RParen && lookahead(4).kind == TokenKind::Semicolon) {
+		for (int i = 0; i < 5; ++i) {
+			advance();
+		}
+		statement->kind = StatementKind::ExpressionStatement;
+		return statement;
+	}
+
 	if (atKeyword("break") || atKeyword("continue")) {
 		const std::string keyword(advance().text);
 		statement->kind = keyword == "break" ? StatementKind::Break : StatementKind::Continue;

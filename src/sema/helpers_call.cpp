@@ -58,6 +58,18 @@ Emitter::OverloadArgument Emitter::classifyArgument(const Expression& expression
 		}
 	} else if (expression.kind == ExpressionKind::Unary && expression.unaryOperator == UnaryOperator::AddressOf) {
 		argument.pointerLike = true;
+	} else if (expression.kind == ExpressionKind::Index && expression.isDereference && expression.left
+		&& expression.left->kind == ExpressionKind::Member && !expression.left->isArrow
+		&& expression.left->left) {
+		// "*env.texture": the descriptor that member of a struct of texture and sampler pointers was assigned,
+		// a resource like a texture name, not an element or a vector component.
+		if (const Binding* aggregate = resourceAggregate(*expression.left->left)) {
+			const auto field = aggregate->resourceFields->find(expression.left->memberName);
+			if (field != aggregate->resourceFields->end() && field->second.pointeeMsl.resource != ResourceKind::None) {
+				argument.kind = OverloadArgument::Kind::Resource;
+				argument.binding = &field->second;
+			}
+		}
 	}
 	if (const Binding* aggregate = resourceAggregate(expression)) {
 		argument.resourceStruct = aggregate->resourceStruct;

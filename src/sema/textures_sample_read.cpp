@@ -63,7 +63,9 @@ Id Emitter::emitTextureSample(const Expression& call, const Binding& texture, bo
 	for (size_t i = fixed; i < arguments.size(); ++i) {
 		const Expression& option = *arguments[i];
 		const bool isCall = option.kind == ExpressionKind::Call && option.left->kind == ExpressionKind::Identifier;
-		const std::string name = isCall ? option.left->name : std::string();
+		// "metal::bias" is the library option, as builtinCalleeName reads every library name; a name another
+		// namespace declares keeps its qualifier and is no option.
+		const std::string name = isCall ? builtinCalleeName(option.left->name) : std::string();
 		if (isCall && (name == "level" || name == "bias" || name == "gradient2d" || name == "gradient3d" || name == "gradientcube")) {
 			if (stage > 0) {
 				throw CompileError("the sample option " + name + "(...) has to come first, before min_lod_clamp and the offset");
