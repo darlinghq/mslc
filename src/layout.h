@@ -26,7 +26,7 @@ uint32_t storageBytesOf(ScalarKind kind);
 VectorLayout vectorLayoutFor(uint32_t scalarBytes, uint32_t components);
 VectorLayout packedVectorLayoutFor(uint32_t scalarBytes, uint32_t components);
 VectorLayout matrixLayoutFor(uint32_t scalarBytes, uint32_t columns, uint32_t rows);
-uint32_t alignTo(uint32_t offset, uint32_t alignment);
+uint64_t alignTo(uint64_t offset, uint32_t alignment);
 // A struct-typed member is laid out whole when the unit that declares it is given, and has no layout
 // of its own here without it.
 VectorLayout elementLayout(const Type& type, const TranslationUnit* unit = nullptr);

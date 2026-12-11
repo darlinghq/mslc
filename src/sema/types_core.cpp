@@ -236,8 +236,7 @@ spirv::Id TypeTable::blockStructFor(spirv::Id elementType, bool packed) {
 	} else if (const auto it = _structSizes.find(elementType); it != _structSizes.end()) {
 		// Metal rounds a struct's size up to its own alignment, and structMembersFor
 		// has already done that, so this is the size and not a guess at it.
-		// An empty struct is size 0 here and 1 in Metal; a zero stride is invalid.
-		stride = std::max<uint32_t>(it->second, 1);
+		stride = it->second;
 	}
 
 	// A runtime array has no length, which is what lets the descriptor cover a

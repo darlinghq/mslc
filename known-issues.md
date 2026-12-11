@@ -1734,3 +1734,35 @@ For two function templates that differ only in whether the length of a `vec` par
 (`vec<T, 3>`), mslc selects the one with the fixed length when both match, as C++ partial ordering does. Apple's compiler
 reports such a call ambiguous, so mslc accepts a program Apple rejects. The scalar-against-vector case (`T` against
 `vec<T, N>`) is ordered the same way by both.
+
+## alignas (#497)
+
+`alignas(N)` raises alignment, and through it offsets, sizes and array strides, on a struct, a union (including
+an anonymous `union alignas(16)` and a `struct alignas(16)` inside a union), a field, a class template and its
+specializations, a local, a for-init declaration, a file-scope constant and a file-scope sampler, with a
+constant up to 1 GiB. Several specifiers combine by taking the largest. An `alignas` below the natural alignment
+is an error, as in Apple. Layouts were compared against Apple's GPU in `tests/diffcheck/kernel/alignas_layout.metal`.
+
+mslc is stricter than Apple, each with a loud error:
+
+- `struct alignas(16) Fwd;`, a forward declaration carrying `alignas`.
+- `__attribute__((aligned(N)))` and `__attribute__((packed))` on a struct are refused, not lowered.
+- `alignas(N)` above 1 GiB: offsets are 32-bit here, Apple accepts it. A literal such as `2147483648` reports
+  "exceeds 1073741824 bytes"; `alignas(1 << 31)` reports the constant folder's "overflows an int" instead.
+- `alignas` after a `[[function_constant]]` attribute (before it works).
+- The redeclaration form `for (alignas(16) float(a);;)`.
+
+Not supported, each diagnosed:
+
+- `alignof(v)` of an `auto` variable, and `alignof(t.a)` member expressions.
+- An elaborated `struct S s;` local after `alignas`.
+- A typedef of a forward-declared struct as the type-id in `alignas(T)` ("is not an integer constant"); Apple accepts it.
+
+`alignas` on a logical SPIR-V `Function` or `Workgroup` variable emits no alignment decoration, since logical
+addressing has none. It changes `alignof` and `sizeof` and the diagnostics only.
+
+Test gaps: no probe fails when `memberAlignment` is dropped from `alternativeAlignment` in `src/layout.cpp`
+(`unionAlignment` hides it), nor when the `alignasTokensAhead` seed-match call in `src/templates_class.cpp` is
+removed. Two cosmetic ones: `alignasTokensAhead` at end of input gives a misleading diagnostic, and
+`enum alignas(16) E { A };` (rejected, as in Apple) reports "a bare enum declaration without enumerators is not
+supported" although the enum has enumerators.

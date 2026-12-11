@@ -141,6 +141,9 @@ std::string Parser::readTemplateFunction(FunctionTemplate& declaration, size_t h
 			skipBalanced(TokenKind::LBracket, TokenKind::RBracket);
 			continue;
 		}
+		if (angles == 0 && atKeyword("alignas") && lookahead().kind == TokenKind::LParen) {
+			throw CompileError("alignas does not apply to a function template");
+		}
 		if (atKeyword("__attribute__") && lookahead().kind == TokenKind::LParen) {
 			advance();
 			skipBalanced(TokenKind::LParen, TokenKind::RParen);

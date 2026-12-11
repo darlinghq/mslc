@@ -65,6 +65,8 @@ StatementPtr Parser::parseForStatement() {
 
 	std::vector<StatementPtr> extraDeclarators;
 	{
+		// Read ahead of the type test, as in parseStatement, so "alignas(16) return;" is refused, not misread.
+		const std::optional<uint32_t> leadingAlignment = parseAlignasList();
 		Type probe;
 		size_t nameTokens = 0;
 		const std::string name = kind() == TokenKind::Identifier || at(TokenKind::ColonColon)
@@ -82,6 +84,10 @@ StatementPtr Parser::parseForStatement() {
 			|| atKeyword("device") || atKeyword("constant") || atKeyword("threadgroup") || atKeyword("thread")
 			|| atLibraryVec(vecTokens) || atLibraryAtomic(vecTokens) || atTraitType(vecTokens);
 
+		if (leadingAlignment && !looksLikeType) {
+			throw CompileError("alignas applies to a variable declaration, and \"" + std::string(current().text)
+				+ "\" does not start one");
+		}
 		if (looksLikeType) {
 			VariableDeclaration declaration;
 			Type base;
@@ -99,6 +105,7 @@ StatementPtr Parser::parseForStatement() {
 			declaration.name = std::string(advance().text);
 			declareLocal(declaration.name);
 			noteLocal(declaration.name);
+			parseVariableAlignment(declaration, leadingAlignment);
 			if (declaration.type.isAuto) {
 				rejectParameterListInitializer(declaration);
 				parseAutoInitializer(declaration);
@@ -107,7 +114,8 @@ StatementPtr Parser::parseForStatement() {
 			} else if (at(TokenKind::LBrace)) {
 				declaration.initializer = parseInitializerList();
 			}
-			recordObjectType(declaration.name, declaration.type);
+			checkVariableAlignment(declaration);
+			recordObjectType(declaration.name, declaration.type, declaration.alignment);
 			statement->forInitializer = std::move(declaration);
 
 			// "for (int i = 0, j = 1; ...)" : the further declarators are declared
@@ -121,7 +129,7 @@ StatementPtr Parser::parseForStatement() {
 				auto next = std::make_unique<Statement>();
 				next->kind = StatementKind::DeclarationStatement;
 				next->line = line();
-				next->declaration = parseNextLocalDeclarator(base);
+				next->declaration = parseNextLocalDeclarator(base, leadingAlignment);
 				extraDeclarators.push_back(std::move(next));
 			}
 		} else if (!at(TokenKind::Semicolon)) {

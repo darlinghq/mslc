@@ -519,6 +519,9 @@ struct VariableDeclaration {
 	// A file-scope constant declared [[function_constant(n)]]: its index n. It has no initialiser; its value
 	// is given when a function is made from the library.
 	std::optional<uint32_t> functionConstantIndex;
+
+	// alignas on the variable; 0 when none.
+	uint32_t alignment = 0;
 };
 
 struct Statement {
@@ -633,6 +636,13 @@ struct StructField {
 	// alternative follow one another like a struct's; each alternative starts at the union's offset.
 	uint32_t unionId = 0;
 	uint32_t alternative = 0;
+	// alignas on the field (or, for a union member, on that member); 0 when none. It raises where the field
+	// starts and the struct's alignment, not the stride of an array of it.
+	uint32_t alignment = 0;
+	// alignas on an anonymous struct inside an anonymous union: it aligns that alternative as a whole.
+	uint32_t alternativeAlignment = 0;
+	// alignas on the anonymous union this member belongs to.
+	uint32_t unionAlignment = 0;
 };
 
 struct StructDecl {
@@ -641,6 +651,8 @@ struct StructDecl {
 	// The fields are flat: an anonymous union's members are the struct's own, laid out over one another (StructField).
 	std::vector<StructField> fields;
 	uint32_t unionCount = 0;
+	// alignas on the struct itself; 0 when none.
+	uint32_t alignment = 0;
 	// The class template this is an instance of and the arguments it was made with; empty for a plain
 	// struct. A function template's parameter "Box<T>" deduces T from these.
 	std::string classTemplate;
@@ -753,6 +765,8 @@ struct AliasTemplate: TemplateText {};
 struct ClassTemplate: TemplateText {
 	// False for a primary template that is only declared; an instance of it needs a specialization.
 	bool defined = true;
+	// Where the name is among the tokens: after "struct", and after an "alignas(...)" that follows it.
+	size_t nameOffset = 1;
 	// A specialization (a ClassTemplate of its own, named as the primary is) says which arguments it is for: one
 	// per parameter of the primary, each a concrete argument or a parameter of the specialization (patternParameter).
 	// The primary lists its specializations as declared.

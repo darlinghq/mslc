@@ -108,6 +108,12 @@ bool Parser::parseQualifier(Type& type, bool afterPointer) {
 
 	const std::string_view text = current().text;
 
+	// alignas goes before the declaration or after the name, never among its qualifiers, and never on a parameter.
+	if (text == "alignas" && lookahead().kind == TokenKind::LParen) {
+		throw CompileError("alignas is not valid between the qualifiers and the type, or on a parameter; write it "
+			"before the declaration or after the variable's name");
+	}
+
 	AddressSpace space;
 	if (!afterPointer && addressSpaceFor(text)) {
 		parseAddressSpace(space);

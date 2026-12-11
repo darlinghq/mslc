@@ -280,6 +280,16 @@ void Parser::parseDeclaration() {
 		return;
 	}
 
+	if (atKeyword("alignas") && lookahead().kind == TokenKind::LParen) {
+		const std::optional<uint32_t> alignment = parseAlignasList();
+		if (!atFileScopeConstant()) {
+			throw CompileError("alignas at the start of a declaration applies to a variable or a tag type, and a "
+				"file-scope one is a constant; on a struct write it after \"struct\"");
+		}
+		parseGlobalDeclaration(alignment);
+		return;
+	}
+
 	if (matchIdentifier("using")) {
 		parseUsing();
 		return;
@@ -376,17 +386,21 @@ void Parser::parseDeclaration() {
 	// A file-scope constant. An address space or a type qualifier ahead of the
 	// type is what marks one, since a bare "float kX" at file scope is not valid
 	// MSL and would otherwise be read as the start of a function's return type.
-	if (libraryResourcePrefixTokens() || (at(TokenKind::Identifier)
-		&& (isTypeQualifier(current().text) || addressSpaceFor(current().text)
-			|| isResourceTypeName(current().text)
-			|| (current().text == "metal" && lookahead().kind == TokenKind::ColonColon
-				&& lookahead(2).kind == TokenKind::Identifier && isResourceTypeName(lookahead(2).text))))) {
+	if (atFileScopeConstant()) {
 		parseGlobalDeclaration();
 		return;
 	}
 
 	throw CompileError("unexpected \"" + std::string(current().text) + "\" at top level; "
 		"expected a struct, kernel, vertex, fragment or helper function declaration");
+}
+
+bool Parser::atFileScopeConstant() {
+	return libraryResourcePrefixTokens() || (at(TokenKind::Identifier)
+		&& (isTypeQualifier(current().text) || addressSpaceFor(current().text)
+			|| isResourceTypeName(current().text)
+			|| (current().text == "metal" && lookahead().kind == TokenKind::ColonColon
+				&& lookahead(2).kind == TokenKind::Identifier && isResourceTypeName(lookahead(2).text))));
 }
 
 // A struct or enum tag may share its name with a function or a variable.
@@ -985,6 +999,7 @@ std::shared_ptr<const Parser::Names> Parser::captureNames() const {
 	names->aliasTemplates = _aliasTemplates;
 	names->memberTypeNames = _memberTypeNames;
 	names->constantInts = _constantInts;
+	names->globalAlignments = _globalAlignments;
 	names->constantIntArrays = _constantIntArrays;
 	names->memberTemplateNames = _memberTemplateNames;
 	names->seedKeys = _seedKeys;
@@ -1011,6 +1026,7 @@ void Parser::restoreNames(const Names& names) {
 	_aliasTemplates = names.aliasTemplates;
 	_memberTypeNames = names.memberTypeNames;
 	_constantInts = names.constantInts;
+	_globalAlignments = names.globalAlignments;
 	_constantIntArrays = names.constantIntArrays;
 	_memberTemplateNames = names.memberTemplateNames;
 	_seedKeys = names.seedKeys;

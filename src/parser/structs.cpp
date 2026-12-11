@@ -2,14 +2,42 @@
 
 namespace mslc {
 
+// The alignment the fields from "from" on need as they are written: each type's, raised by the alignas on a field,
+// on an alternative or on the union.
+static uint64_t naturalAlignment(const std::vector<StructField>& fields, size_t from, const TranslationUnit& unit) {
+	uint64_t natural = 1;
+	for (size_t i = from; i < fields.size(); ++i) {
+		const StructField& field = fields[i];
+		natural = std::max({ natural, alignofType(field.type, unit), uint64_t(field.alignment),
+			uint64_t(field.alternativeAlignment), uint64_t(field.unionAlignment) });
+	}
+	return natural;
+}
+
+// What follows "struct" in a definition, ahead of its name: an alignas, or nothing. An attribute in its place
+// (__attribute__((aligned(16))) among them) is not lowered, and is refused rather than dropped.
+std::optional<uint32_t> Parser::parseStructHeadAlignment() {
+	const std::optional<uint32_t> alignment = parseAlignasList();
+	if (atKeyword("__attribute__") || (at(TokenKind::LBracket) && lookahead().kind == TokenKind::LBracket)) {
+		throw CompileError("an attribute between \"struct\" and the name of a struct is not lowered; for alignment "
+			"write alignas(N) there");
+	}
+	return alignment;
+}
+
 StructDecl Parser::parseStructDeclaration() {
 	StructDecl decl;
 
+	const std::optional<uint32_t> alignment = parseStructHeadAlignment();
+	decl.alignment = alignment.value_or(0);
 	if (kind() != TokenKind::Identifier) {
 		throw CompileError("expected a struct name, found " + std::string(tokenKindName(kind())));
 	}
 
 	decl.name = qualify(std::string(advance().text));
+	if (alignment && !at(TokenKind::LBrace) && !at(TokenKind::Colon)) {
+		throw CompileError("alignas on the declaration of \"" + decl.name + "\" without a body; it goes on the definition");
+	}
 	parseStructBody(decl);
 	match(TokenKind::Semicolon);
 
@@ -46,11 +74,27 @@ void Parser::parseStructBody(StructDecl& decl) {
 	}
 
 	expect(TokenKind::RBrace, "to close a struct body");
+	if (atKeyword("alignas") && lookahead().kind == TokenKind::LParen) {
+		throw CompileError("alignas after the closing brace of \"" + decl.name + "\"; write it after \"struct\"");
+	}
+	if (atKeyword("__attribute__") && lookahead().kind == TokenKind::LParen) {
+		throw CompileError("an attribute after the body of \"" + decl.name + "\" (__attribute__((aligned)) or "
+			"__attribute__((packed))) is not lowered; write alignas(N) after \"struct\" for alignment");
+	}
+	if (decl.alignment) {
+		checkMinimumAlignment(decl.alignment, naturalAlignment(decl.fields, 0, _unit), "the struct \"" + decl.name + "\"");
+	}
 }
 
 // One member declaration of a struct body: a member type, a function, an anonymous union, or fields.
 // memberScope holds the bare names of the member types, once there is one, so the fields after it can spell them.
 void Parser::parseStructItem(StructDecl& decl, std::optional<LocalScope>& memberScope) {
+	// A leading alignas applies to every declarator of a field declaration, and to nothing else.
+	const std::optional<uint32_t> leading = parseAlignasList();
+	const std::string misplaced = "alignas on something that is not a data member of \"" + decl.name + "\"";
+	if (leading && (atAnonymousAggregate() || atStructMemberType() || atKeyword("template"))) {
+		throw CompileError(misplaced);
+	}
 	if (atAnonymousAggregate()) {
 		parseAnonymousAggregate(decl, memberScope, false);
 		return;
@@ -63,6 +107,9 @@ void Parser::parseStructItem(StructDecl& decl, std::optional<LocalScope>& member
 		return;
 	}
 	if (parseStructFunction(decl)) {
+		if (leading) {
+			throw CompileError(misplaced);
+		}
 		return;
 	}
 
@@ -80,6 +127,13 @@ void Parser::parseStructItem(StructDecl& decl, std::optional<LocalScope>& member
 			parseDeclaratorStars(field.type);
 		}
 		expectFieldName(field.name);
+		if (field.name == "alignas" && at(TokenKind::LParen)) {
+			throw CompileError("alignas between the type and the name of a member of \"" + decl.name
+				+ "\"; write it before the type, or after the name and before any array length");
+		}
+		if (leading && field.type.isStatic) {
+			throw CompileError(misplaced);
+		}
 		if (field.type.isStatic) {
 			throw CompileError("a static data member is not supported (\"" + field.name + "\" in \""
 				+ decl.name + "\")");
@@ -94,6 +148,9 @@ void Parser::parseStructItem(StructDecl& decl, std::optional<LocalScope>& member
 			throw CompileError("a pointer member (\"" + field.name + "\" in \"" + decl.name + "\") declared "
 				"with several declarators is not lowered yet; declare each on its own line");
 		}
+
+		const std::optional<uint32_t> trailing = at(TokenKind::LParen) ? std::nullopt : parseAlignasList();
+		field.alignment = std::max(leading.value_or(0), trailing.value_or(0));
 
 		// The brackets before the name, as in "float[2] a;", are not C++, and
 		// would otherwise be joined or dropped by the suffix read below.
@@ -132,6 +189,13 @@ void Parser::parseStructItem(StructDecl& decl, std::optional<LocalScope>& member
 					+ "\" needs a length: a member cannot be an array of unknown size");
 			}
 		}
+		if (atKeyword("alignas") && lookahead().kind == TokenKind::LParen) {
+			throw CompileError("alignas after the array length or the attributes of \"" + field.name + "\" in \""
+				+ decl.name + "\"; write it before the type, or after the name and before any array length");
+		}
+		if (field.alignment) {
+			checkMinimumAlignment(field.alignment, alignofType(field.type, _unit), "the member \"" + field.name + "\"");
+		}
 		decl.fields.push_back(std::move(field));
 		if (!match(TokenKind::Comma)) {
 			break;
@@ -146,7 +210,7 @@ bool Parser::atAnonymousAggregate() const {
 	const size_t keyword = atKeyword("__extension__") ? 1 : 0;
 	return (lookahead(keyword).kind == TokenKind::Identifier
 		&& (lookahead(keyword).text == "union" || lookahead(keyword).text == "struct"))
-		&& lookahead(keyword + 1).kind == TokenKind::LBrace;
+		&& lookahead(keyword + 1 + alignasTokensAhead(keyword + 1)).kind == TokenKind::LBrace;
 }
 
 // An anonymous union's members become the struct's own fields, laid out over one another (see StructField). Each
@@ -156,6 +220,8 @@ void Parser::parseAnonymousAggregate(StructDecl& decl, std::optional<LocalScope>
 	matchIdentifier("__extension__");
 	const bool isUnion = current().text == "union";
 	advance();
+	const std::optional<uint32_t> alignment = parseAlignasList();
+	const size_t first = decl.fields.size();
 	advance();
 	if (!isUnion && !inUnion) {
 		throw CompileError("an anonymous struct in the body of \"" + decl.name + "\" is not lowered; only an anonymous "
@@ -184,6 +250,17 @@ void Parser::parseAnonymousAggregate(StructDecl& decl, std::optional<LocalScope>
 		alternatives += aggregate ? 1 : static_cast<uint32_t>(decl.fields.size() - before);
 	}
 	expect(TokenKind::RBrace, "to close a union body");
+	if (alignment) {
+		if (decl.fields.size() == first) {
+			throw CompileError("alignas on an empty anonymous " + std::string(isUnion ? "union" : "struct") + " in \""
+				+ decl.name + "\"");
+		}
+		checkMinimumAlignment(*alignment, naturalAlignment(decl.fields, first, _unit),
+			isUnion ? "the anonymous union" : "the anonymous struct");
+		for (size_t i = first; i < decl.fields.size(); ++i) {
+			(isUnion ? decl.fields[i].unionAlignment : decl.fields[i].alternativeAlignment) = *alignment;
+		}
+	}
 	if (kind() == TokenKind::Identifier) {
 		throw CompileError("a union member with a declarator (\"" + std::string(current().text) + "\" in \"" + decl.name
 			+ "\") is not lowered; only an anonymous union is");

@@ -34,7 +34,7 @@ VectorLayout matrixLayoutFor(uint32_t scalarBytes, uint32_t columns, uint32_t ro
 
 // The next multiple of the alignment at or after the offset, which is where
 // a member of that alignment starts in a struct.
-uint32_t alignTo(uint32_t offset, uint32_t alignment) {
+uint64_t alignTo(uint64_t offset, uint32_t alignment) {
 	return (offset + alignment - 1) / alignment * alignment;
 }
 
@@ -67,6 +67,9 @@ std::vector<uint32_t> arrayStrides(const Type& type, const TranslationUnit* unit
 
 	const VectorLayout element = elementLayout(type, unit);
 	uint64_t stride = alignTo(element.size, element.alignment);
+	if (stride > UINT32_MAX) {
+		throw CompileError("an array member is larger than 4 GiB, which a buffer offset cannot hold");
+	}
 	std::vector<uint32_t> strides(lengths.size());
 	for (size_t dimension = lengths.size(); dimension-- > 0;) {
 		strides[dimension] = static_cast<uint32_t>(stride);
@@ -99,42 +102,49 @@ FieldPlacement placeFields(const StructDecl& decl, const std::function<FieldExte
 	FieldPlacement placement;
 	placement.offsets.resize(decl.fields.size());
 	uint64_t offset = 0;
-	const auto align = [](uint64_t value, uint32_t alignment) { return (value + alignment - 1) / alignment * alignment; };
 	for (size_t i = 0; i < decl.fields.size();) {
 		const StructField& first = decl.fields[i];
 		if (first.unionId == 0) {
 			const FieldExtent member = memberOf(first);
-			offset = align(offset, member.alignment);
+			// A field's alignas raises where it starts and the struct's alignment, not an array's stride.
+			const uint32_t alignment = std::max(member.alignment, first.alignment);
+			offset = alignTo(offset, alignment);
 			placement.offsets[i++] = offset;
 			offset += member.size;
-			placement.alignment = std::max(placement.alignment, member.alignment);
+			placement.alignment = std::max(placement.alignment, alignment);
 			continue;
 		}
 
 		size_t end = i;
 		uint32_t unionAlignment = 1;
 		while (end < decl.fields.size() && decl.fields[end].unionId == first.unionId) {
-			unionAlignment = std::max(unionAlignment, memberOf(decl.fields[end++]).alignment);
+			const StructField& member = decl.fields[end++];
+			unionAlignment = std::max({ unionAlignment, memberOf(member).alignment, member.alignment,
+				member.alternativeAlignment, member.unionAlignment });
 		}
-		const uint64_t start = align(offset, unionAlignment);
+		const uint64_t start = alignTo(offset, unionAlignment);
 		uint64_t unionEnd = start;
 		for (size_t alternative = i; alternative < end;) {
 			uint64_t cursor = start;
 			uint32_t alternativeAlignment = 1;
 			for (; alternative < end && decl.fields[alternative].alternative == decl.fields[i].alternative; ++alternative) {
-				const FieldExtent member = memberOf(decl.fields[alternative]);
-				cursor = align(cursor, member.alignment);
+				const StructField& field = decl.fields[alternative];
+				const FieldExtent member = memberOf(field);
+				const uint32_t memberAlignment = std::max(member.alignment, field.alignment);
+				cursor = alignTo(cursor, memberAlignment);
 				placement.offsets[alternative] = cursor;
 				cursor += member.size;
-				alternativeAlignment = std::max(alternativeAlignment, member.alignment);
+				alternativeAlignment = std::max({ alternativeAlignment, memberAlignment, field.alternativeAlignment });
 			}
-			unionEnd = std::max(unionEnd, align(cursor, alternativeAlignment));
+			unionEnd = std::max(unionEnd, alignTo(cursor, alternativeAlignment));
 			i = alternative;
 		}
-		offset = align(unionEnd, unionAlignment);
+		offset = alignTo(unionEnd, unionAlignment);
 		placement.alignment = std::max(placement.alignment, unionAlignment);
 	}
-	placement.size = align(offset, placement.alignment);
+	placement.alignment = std::max(placement.alignment, decl.alignment);
+	// An empty struct is one byte, so two distinct objects have distinct addresses.
+	placement.size = alignTo(std::max<uint64_t>(1, offset), placement.alignment);
 	return placement;
 }
 
@@ -160,6 +170,9 @@ StorageLayout storageLayoutOf(const StructDecl& decl, const std::function<FieldE
 		for (; end < decl.fields.size() && decl.fields[end].unionId == field.unionId; ++end) {
 			start = std::min(start, placed.offsets[end]);
 			finish = std::max(finish, placed.offsets[end] + memberOf(decl.fields[end]).size);
+		}
+		if (finish - start > UINT32_MAX) {
+			throw CompileError("an anonymous union is larger than 4 GiB, which a buffer offset cannot hold");
 		}
 		StructField slot;
 		slot.type.scalar = ScalarKind::UChar;
@@ -199,8 +212,7 @@ TypeLayout structLayoutOf(const std::string& name, const TranslationUnit& unit, 
 		const TypeLayout member = layoutOf(field.type, unit, depth + 1);
 		return FieldExtent{ member.size, member.alignment };
 	});
-	// An empty struct is one byte, so two distinct objects have distinct addresses.
-	return { std::max<uint64_t>(1, placed.size), placed.alignment };
+	return { placed.size, placed.alignment };
 }
 
 TypeLayout layoutOf(const Type& type, const TranslationUnit& unit, unsigned depth) {

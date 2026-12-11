@@ -129,6 +129,46 @@ ExpressionPtr Parser::parseMultiplicative() {
 		  { TokenKind::Percent, BinaryOperator::Modulo } });
 }
 
+// "(type-id)" at the current "(", consumed through its ")". A bare type name and a parenthesised expression both
+// start with "(", so a type is taken only where one can begin and ")" follows it; otherwise nothing is consumed.
+std::optional<Type> Parser::tryParseParenthesizedTypeId() {
+	const size_t open = _position;
+	advance();
+
+	size_t nameTokens = 0;
+	Type probe;
+	const std::string name = kind() == TokenKind::Identifier || at(TokenKind::ColonColon)
+		? peekResolved(nameTokens) : std::string();
+	const bool localHidesStruct = kind() == TokenKind::Identifier && lookahead().kind != TokenKind::ColonColon
+		&& isLocal(name);
+	const bool inOwnBody = _structBody && name == _structBody->name;
+	const bool startsType = inOwnBody || (kind() == TokenKind::Identifier && isIntegerSpecifier(current().text))
+		|| ((kind() == TokenKind::Identifier || at(TokenKind::ColonColon)) && !objectHidesTag(name)
+			&& !(kind() == TokenKind::Identifier && lookahead().kind != TokenKind::ColonColon && memberHidesName(name))
+			&& (resolveTypeName(name, probe) || isTypeQualifier(name) || isResourceTypeName(name)
+				|| ((_unit.findStruct(name) != nullptr || _forwardStructs.count(name)) && !localHidesStruct) || (!localHidesStruct && (atStdArray(nameTokens) || atLibraryVec(nameTokens) || atLibraryAtomic(nameTokens) || atTraitType(nameTokens)))))
+		|| atKeyword("device") || atKeyword("constant") || atKeyword("threadgroup") || atKeyword("thread");
+	if (startsType) {
+		Type type = parseType(true, false);
+		// parseType reads the first array length only; float[2][3] has more.
+		while (type.arrayLength && at(TokenKind::LBracket)) {
+			advance();
+			const int64_t length = parseConstantIndex("an array length");
+			if (length <= 0) {
+				throw CompileError("zero-length arrays are not permitted in C++");
+			}
+			type.innerArrayLengths.push_back(static_cast<uint32_t>(length));
+			expect(TokenKind::RBracket, "to close an array length");
+		}
+		if (at(TokenKind::RParen)) {
+			advance();
+			return type;
+		}
+	}
+	_position = open;
+	return std::nullopt;
+}
+
 // sizeof(type) is the type's size under Metal's layout, folded here to a ulong literal so every
 // later stage sees a constant. A bare type name and a parenthesised expression both start with
 // "(", so a type is taken only where one can begin and ")" follows it.
@@ -141,56 +181,26 @@ ExpressionPtr Parser::parseSizeof() {
 	advance();
 
 	if (at(TokenKind::LParen)) {
-		const size_t open = _position;
-		advance();
-
-		size_t nameTokens = 0;
-		Type probe;
-		const std::string name = kind() == TokenKind::Identifier || at(TokenKind::ColonColon)
-			? peekResolved(nameTokens) : std::string();
-		const bool localHidesStruct = kind() == TokenKind::Identifier && lookahead().kind != TokenKind::ColonColon
-			&& isLocal(name);
-		const bool inOwnBody = _structBody && name == _structBody->name;
-		const bool startsType = inOwnBody || (kind() == TokenKind::Identifier && isIntegerSpecifier(current().text))
-			|| ((kind() == TokenKind::Identifier || at(TokenKind::ColonColon)) && !objectHidesTag(name)
-				&& !(kind() == TokenKind::Identifier && lookahead().kind != TokenKind::ColonColon && memberHidesName(name))
-				&& (resolveTypeName(name, probe) || isTypeQualifier(name) || isResourceTypeName(name)
-					|| (_unit.findStruct(name) != nullptr && !localHidesStruct) || (!localHidesStruct && (atStdArray(nameTokens) || atLibraryVec(nameTokens) || atLibraryAtomic(nameTokens) || atTraitType(nameTokens)))))
-			|| atKeyword("device") || atKeyword("constant") || atKeyword("threadgroup") || atKeyword("thread");
-		if (startsType) {
-			Type type = parseType(true, false);
-			// parseType reads the first array length only; float[2][3] has more.
-			while (type.arrayLength && at(TokenKind::LBracket)) {
-				advance();
-				const int64_t length = parseConstantIndex("an array length");
-				if (length <= 0) {
-					throw CompileError("zero-length arrays are not permitted in C++");
-				}
-				type.innerArrayLengths.push_back(static_cast<uint32_t>(length));
-				expect(TokenKind::RBracket, "to close an array length");
+		if (const std::optional<Type> parsed = tryParseParenthesizedTypeId()) {
+			const Type& type = *parsed;
+			if (_structBody && _structBody->name == type.namedType && !type.isPointer) {
+				throw CompileError("sizeof of the struct \"" + type.namedType + "\" inside its own body, "
+					"where it is incomplete");
 			}
-			if (at(TokenKind::RParen)) {
-				advance();
-				if (_structBody && _structBody->name == type.namedType && !type.isPointer) {
-					throw CompileError("sizeof of the struct \"" + type.namedType + "\" inside its own body, "
-						"where it is incomplete");
-				}
-				auto expression = std::make_unique<Expression>();
-				expression->kind = ExpressionKind::IntLiteral;
-				expression->line = startLine;
-				expression->intKind = ScalarKind::ULong;
-				expression->isSizeof = true;
-				if (isDeductionMarker(type) && !type.isPointer && _inEnableIf) {
-					// An enable_if condition read before T is deduced: the read with T decides.
-					_dependentCondition = true;
-					expression->intValue = 1;
-					return expression;
-				}
-				expression->intValue = measureType(type);
+			auto expression = std::make_unique<Expression>();
+			expression->kind = ExpressionKind::IntLiteral;
+			expression->line = startLine;
+			expression->intKind = ScalarKind::ULong;
+			expression->isSizeof = true;
+			if (isDeductionMarker(type) && !type.isPointer && _inEnableIf) {
+				// An enable_if condition read before T is deduced: the read with T decides.
+				_dependentCondition = true;
+				expression->intValue = 1;
 				return expression;
 			}
+			expression->intValue = measureType(type);
+			return expression;
 		}
-		_position = open;
 	}
 
 	auto expression = std::make_unique<Expression>();
@@ -204,6 +214,9 @@ ExpressionPtr Parser::parseSizeof() {
 		expression->intKind = ScalarKind::ULong;
 		expression->isSizeof = true;
 		expression->intValue = measureType(*declared);
+		if (wantsAlignment) {
+			expression->intValue = std::max<uint64_t>(expression->intValue, declaredObjectAlignment(*expression->left));
+		}
 		expression->left.reset();
 		return expression;
 	}
@@ -548,6 +561,98 @@ ExpressionPtr Parser::parseNamedCast() {
 	expression->constructType = type;
 	measure(*expression);
 	return expression;
+}
+
+constexpr uint64_t kMaxAlignment = uint64_t(1) << 30;
+
+// "alignas(constant-expression)" or "alignas(type-id)", one or several: the greatest alignment asked for. An
+// operand of 0 has no effect but still counts as given, so a place that takes no alignas refuses it too. A
+// value is held to 1 GiB: constant folding stops at INT_MAX and a buffer offset is 32 bits.
+std::optional<uint32_t> Parser::parseAlignasList() {
+	std::optional<uint32_t> result;
+	while (atKeyword("alignas") && lookahead().kind == TokenKind::LParen) {
+		advance();
+		uint64_t value = 0;
+		if (const std::optional<Type> type = tryParseParenthesizedTypeId()) {
+			if ((!type->isPointer && type->scalar == ScalarKind::Void && type->namedType.empty()
+				&& type->resource == ResourceKind::None) || (!type->isPointer && _structBody && _structBody->name == type->namedType)
+				|| (!type->isPointer && _forwardStructs.count(type->namedType) && !_unit.findStruct(type->namedType))) {
+				throw CompileError("alignas of the incomplete type \"" + typeName(*type) + "\"");
+			}
+			value = alignofType(*type, _unit);
+		} else {
+			expect(TokenKind::LParen, "after alignas");
+			const ExpressionPtr operand = parseAssignment();
+			if (operand->kind == ExpressionKind::IntLiteral && operand->intValue > kMaxAlignment
+				&& (operand->intValue & (operand->intValue - 1)) == 0) {
+				throw CompileError("requested alignment exceeds " + std::to_string(kMaxAlignment) + " bytes");
+			}
+			int64_t folded = 0;
+			if (operand->kind == ExpressionKind::IntLiteral) {
+				folded = static_cast<int64_t>(operand->intValue);
+			} else {
+				try {
+					folded = evaluateConstant(*operand, false);
+				} catch (const CompileError& error) {
+					throw CompileError(std::string("alignas needs a constant integer argument (") + error.what() + ")");
+				}
+			}
+			if (folded < 0 || (folded & (folded - 1)) != 0) {
+				throw CompileError("requested alignment is not a power of 2");
+			}
+			if (static_cast<uint64_t>(folded) > kMaxAlignment) {
+				throw CompileError("requested alignment exceeds " + std::to_string(kMaxAlignment) + " bytes");
+			}
+			value = static_cast<uint64_t>(folded);
+			expect(TokenKind::RParen, "to close alignas");
+		}
+		result = std::max(result.value_or(0), static_cast<uint32_t>(value));
+	}
+	return result;
+}
+
+size_t Parser::alignasTokensAhead(size_t offset) const {
+	size_t length = 0;
+	while (lookahead(offset + length).kind == TokenKind::Identifier && lookahead(offset + length).text == "alignas"
+		&& lookahead(offset + length + 1).kind == TokenKind::LParen) {
+		int depth = 0;
+		size_t i = length + 1;
+		for (; lookahead(offset + i).kind != TokenKind::EndOfFile; ++i) {
+			const TokenKind token = lookahead(offset + i).kind;
+			depth += token == TokenKind::LParen ? 1 : token == TokenKind::RParen ? -1 : 0;
+			if (depth == 0) {
+				break;
+			}
+		}
+		if (lookahead(offset + i).kind == TokenKind::EndOfFile) {
+			return 0;
+		}
+		length = i + 1;
+	}
+	return length;
+}
+
+void Parser::checkMinimumAlignment(uint32_t requested, uint64_t natural, const std::string& what) const {
+	if (requested != 0 && requested < natural) {
+		throw CompileError("alignas(" + std::to_string(requested) + ") on " + what + " is less than its natural "
+			"alignment, " + std::to_string(natural));
+	}
+}
+
+// A reference is a pointer to the variable's own alignment, and Apple holds its alignas to a pointer's 8. A type
+// not known yet (auto) is checked where it is, by sema.
+void Parser::parseVariableAlignment(VariableDeclaration& declaration, std::optional<uint32_t> leading) {
+	const std::optional<uint32_t> trailing = parseAlignasList();
+	declaration.alignment = std::max(leading.value_or(0), trailing.value_or(0));
+}
+
+void Parser::checkVariableAlignment(const VariableDeclaration& declaration) {
+	const Type& type = declaration.type;
+	if (!declaration.alignment || type.isAuto || isDeductionMarker(type)) {
+		return;
+	}
+	checkMinimumAlignment(declaration.alignment, declaration.isReference ? 8 : alignofType(type, _unit),
+		"the variable \"" + declaration.name + "\"");
 }
 
 } // namespace mslc

@@ -583,11 +583,39 @@ void Parser::recordConstant(const VariableDeclaration& declaration, bool local) 
 
 // A local or a parameter keeps its type for sizeof once the declarator is complete. An auto, a
 // resource or an array with no length yet is left out, so a sizeof of it is not folded here.
-void Parser::recordObjectType(const std::string& name, const Type& type) {
+void Parser::recordObjectType(const std::string& name, const Type& type, uint32_t alignment) {
 	if (name.empty() || type.isAuto || type.resource != ResourceKind::None || _blocks.empty()) {
 		return;
 	}
 	_blocks.back().objectTypes[name] = type;
+	if (alignment) {
+		_blocks.back().objectAlignments[name] = alignment;
+	}
+}
+
+// What alignas gave the object a name declares: the innermost declaration of the name decides, so a local
+// without one hides an aligned file-scope variable of its spelling.
+uint32_t Parser::declaredObjectAlignment(const Expression& operand) const {
+	if (operand.kind != ExpressionKind::Identifier || operand.templateDependent) {
+		return 0;
+	}
+	if (_structBody) {
+		for (const StructField& field: _structBody->fields) {
+			if (field.name == operand.name) {
+				return 0;
+			}
+		}
+	}
+	if (!operand.fileScope) {
+		for (auto scope = _blocks.rbegin(); scope != _blocks.rend(); ++scope) {
+			if (scope->names.count(operand.name)) {
+				const auto alignment = scope->objectAlignments.find(operand.name);
+				return alignment == scope->objectAlignments.end() ? 0 : alignment->second;
+			}
+		}
+	}
+	const auto global = _globalAlignments.find(operand.name);
+	return global == _globalAlignments.end() ? 0 : global->second;
 }
 
 // The declared type of a name or of an element of one, as the innermost declaration that the name

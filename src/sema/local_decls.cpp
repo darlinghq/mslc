@@ -1,6 +1,16 @@
 #include "sema/emitter.h"
 
+#include "layout.h"
+
 namespace mslc {
+
+// alignas may raise a variable's alignment, never lower it below the type's own.
+static void checkDeclarationAlignment(const VariableDeclaration& declaration, uint64_t natural) {
+	if (declaration.alignment != 0 && declaration.alignment < natural) {
+		throw CompileError("requested alignment " + std::to_string(declaration.alignment) + " of \""
+			+ declaration.name + "\" is less than the minimum alignment " + std::to_string(natural));
+	}
+}
 
 // True when the expression reads something only known when the shader runs: a
 // parameter, a local that is not a constant, an element of a buffer, or a
@@ -643,6 +653,7 @@ void Emitter::emitAutoDeclaration(const VariableDeclaration& declaration) {
 	if (initializer.kind == ExpressionKind::Identifier) {
 		const Binding* named = findResourceBinding(initializer.name, initializer.fileScope);
 		if (named && named->pointeeMsl.resource != ResourceKind::None) {
+			checkDeclarationAlignment(declaration, 8);
 			bindResourceAlias(declaration, nullptr);
 			return;
 		}
@@ -653,6 +664,7 @@ void Emitter::emitAutoDeclaration(const VariableDeclaration& declaration) {
 		pointer.isPointer = true;
 		pointer.isPointerConst = declaration.type.isConst;
 		pointer.isConst = false;
+		checkDeclarationAlignment(declaration, 8);
 		declareArrayPointerLocal(declaration, pointer);
 		return;
 	}
@@ -663,6 +675,7 @@ void Emitter::emitAutoDeclaration(const VariableDeclaration& declaration) {
 		pointer.isPointer = true;
 		pointer.isConst = root->pointeeMsl.isConst || root->readOnly;
 		pointer.isPointerConst = declaration.type.isConst;
+		checkDeclarationAlignment(declaration, 8);
 		declarePointerLocal(declaration, pointer);
 		return;
 	}
@@ -678,6 +691,9 @@ void Emitter::emitAutoDeclaration(const VariableDeclaration& declaration) {
 // auto, or InvalidId when the declaration's own initialiser is evaluated here.
 void Emitter::emitValueDeclaration(const VariableDeclaration& declaration, const Type& type, Id deduced,
 	bool storageOnly) {
+	if (declaration.alignment != 0) {
+		checkDeclarationAlignment(declaration, alignofType(type, _unit));
+	}
 	if (const StructDecl* resources = resourceStructOf(type)) {
 		declareResourceStruct(declaration, *resources);
 		return;

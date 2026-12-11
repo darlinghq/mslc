@@ -83,6 +83,8 @@ class Parser {
 		ScalarKind kind;
 	};
 	std::map<std::string, ConstantInt> _constantInts;
+	// The alignas of each file-scope variable declared with one, by qualified name.
+	std::map<std::string, uint32_t> _globalAlignments;
 	// A const or constexpr one-dimensional array of integers whose elements all folded, so a
 	// constant expression may index it (an attribute index written xlt_remap[0]). Kept like
 	// _constantInts: file-scope ones here, local ones in the block that declares them.
@@ -136,6 +138,8 @@ class Parser {
 		// The declared type of each object whose type is final and sizeof can use; a name this block
 		// declares without an entry here is one whose type is not known (auto, a resource).
 		std::map<std::string, Type> objectTypes;
+		// The alignas of each object declared with one, for alignof of its name.
+		std::map<std::string, uint32_t> objectAlignments;
 		std::vector<std::string> directives;
 		// The "using T = type;" aliases written in this block, which leave _typedefs with it.
 		std::vector<std::string> typedefs;
@@ -273,6 +277,7 @@ private:
 		std::map<std::string, std::shared_ptr<const AliasTemplate>> aliasTemplates;
 		std::map<std::string, std::vector<std::pair<std::string, std::string>>> memberTypeNames;
 		std::map<std::string, ConstantInt> constantInts;
+		std::map<std::string, uint32_t> globalAlignments;
 		std::map<std::string, ConstantIntArray> constantIntArrays;
 		std::map<std::string, ConstructorInfo> constructors;
 		std::set<std::string> memberTemplateNames;
@@ -622,8 +627,10 @@ private:
 	// Remembers a const or constexpr integer declaration whose initialiser folds; local is the
 	// current block's, otherwise the file's.
 	void recordConstant(const VariableDeclaration& declaration, bool local);
-	void recordObjectType(const std::string& name, const Type& type);
+	void recordObjectType(const std::string& name, const Type& type, uint32_t alignment = 0);
 	std::optional<Type> declaredObjectType(const Expression& operand) const;
+	// The alignas of the object a name declares, 0 when it has none; stops at the innermost declaration of the name.
+	uint32_t declaredObjectAlignment(const Expression& operand) const;
 	// declaredObjectType, and a member of a declared struct value that is itself typed this way.
 	std::optional<Type> declaredPartType(const Expression& operand) const;
 	// The expression an array<T, N> member call is: a constant of the length for size(),
@@ -694,7 +701,10 @@ private:
 	bool _inEnableIf = false;
 	bool _dependentCondition = false;
 	size_t _functionOrder = 0;
-	void parseGlobalDeclaration();
+	void parseGlobalDeclaration(std::optional<uint32_t> leadingAlignment = std::nullopt);
+	// Whether the tokens at the cursor start a file-scope constant or sampler.
+	bool atFileScopeConstant();
+	void recordGlobalAlignment(const VariableDeclaration& declaration);
 	VariableDeclaration parseGlobalDeclarator(VariableDeclaration declaration);
 
 	// Reads a bare identifier used as a name, such as a struct field's.
@@ -715,7 +725,7 @@ private:
 	size_t parseSpecifierRun(Type& type);
 	void parseResourceType(Type& type);
 	bool parseQualifier(Type& type, bool afterPointer);
-	VariableDeclaration parseNextLocalDeclarator(const Type& base);
+	VariableDeclaration parseNextLocalDeclarator(const Type& base, std::optional<uint32_t> leadingAlignment);
 	void parseSamplerLocal(VariableDeclaration& declaration);
 	bool parensDeclareFunction();
 	void rejectParameterListInitializer(const VariableDeclaration& declaration);
@@ -791,6 +801,21 @@ private:
 	ExpressionPtr parseMultiplicative();
 	ExpressionPtr parseUnary();
 	ExpressionPtr parseSizeof();
+	// "(type-id)" at the current "(", consumed through its ")"; nullopt, nothing consumed, when it is not one.
+	std::optional<Type> tryParseParenthesizedTypeId();
+	// The "alignas(...)" specifiers at the current token, read; their greatest alignment, or nullopt when there is none.
+	// An operand of 0 counts as given and has no effect.
+	std::optional<uint32_t> parseAlignasList();
+	// The number of tokens of the "alignas(...)" specifiers that start "offset" tokens ahead, zero when none does.
+	size_t alignasTokensAhead(size_t offset) const;
+	// Rejects an alignas that asks for less than the natural alignment of what it is on.
+	void checkMinimumAlignment(uint32_t requested, uint64_t natural, const std::string& what) const;
+	// The alignment of a variable: the one before its type, if any, raised by the alignas after its name.
+	void parseVariableAlignment(VariableDeclaration& declaration, std::optional<uint32_t> leading);
+	// A variable's alignas against the natural alignment of its type, which a reference has as a pointer.
+	void checkVariableAlignment(const VariableDeclaration& declaration);
+	// The alignment after "struct" in a definition: its "alignas(...)" if any, and no attribute in its place.
+	std::optional<uint32_t> parseStructHeadAlignment();
 	ExpressionPtr parsePostfix();
 	ExpressionPtr parsePrimary();
 

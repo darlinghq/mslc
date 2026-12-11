@@ -49,6 +49,12 @@ void Parser::parseClassTemplate(ClassTemplate& declaration) {
 	}
 	const size_t first = _position;
 	advance();
+	// An alignas is kept in the tokens and read, with the parameters bound, when an instance is made.
+	const size_t alignasLength = alignasTokensAhead(0);
+	for (size_t i = 0; i < alignasLength; ++i) {
+		advance();
+	}
+	declaration.nameOffset = 1 + alignasLength;
 	if (kind() != TokenKind::Identifier) {
 		throw CompileError("expected the name of a class template, found " + std::string(tokenKindName(kind())));
 	}
@@ -65,6 +71,9 @@ void Parser::parseClassTemplate(ClassTemplate& declaration) {
 	declaration.name = qualify(declaration.spelled);
 	const auto earlier = _classTemplates.find(declaration.name);
 	if (at(TokenKind::Semicolon)) {
+		if (alignasLength) {
+			throw CompileError("alignas on the declaration of " + quoted + " without a body; it goes on the definition");
+		}
 		advance();
 		if (earlier != _classTemplates.end()) {
 			// A declaration of what exists adds nothing, and it cannot add a default.
@@ -299,7 +308,7 @@ void Parser::parseClassSpecialization(ClassTemplate& specialization, size_t firs
 	}
 	// The definition reads as the primary's does: "struct Name { ... };", the arguments left out.
 	specialization.name = primary->name;
-	specialization.tokens.assign(_tokens.begin() + first, _tokens.begin() + first + 2);
+	specialization.tokens.assign(_tokens.begin() + first, _tokens.begin() + first + specialization.nameOffset + 1);
 	specialization.tokens.insert(specialization.tokens.end(), _tokens.begin() + body, _tokens.begin() + _position);
 	specialization.tokens.emplace_back();
 	describeClassTemplate(specialization);
@@ -492,9 +501,12 @@ bool Parser::atSpecializationOf(const ClassTemplate& declaration) const {
 		}
 		++ahead;
 	} while (angles > 0 && lookahead(ahead).kind != TokenKind::EndOfFile);
-	return lookahead(ahead).kind == TokenKind::Identifier && lookahead(ahead).text == "struct"
-		&& lookahead(ahead + 1).kind == TokenKind::Identifier && lookahead(ahead + 1).text == declaration.spelled
-		&& lookahead(ahead + 2).kind == TokenKind::Less;
+	if (lookahead(ahead).kind != TokenKind::Identifier || lookahead(ahead).text != "struct") {
+		return false;
+	}
+	const size_t name = ahead + 1 + alignasTokensAhead(ahead + 1);
+	return lookahead(name).kind == TokenKind::Identifier && lookahead(name).text == declaration.spelled
+		&& lookahead(name + 1).kind == TokenKind::Less;
 }
 
 // Makes each seed whose class template and argument structs exist and that is not made yet, in order, at the
@@ -787,10 +799,10 @@ std::string Parser::instantiateClass(const ClassTemplate& declaration, std::vect
 	_spellings->push_back(spelled);
 	const std::string_view view = _spellings->back();
 	std::vector<Token> tokens = definition.tokens;
-	tokens[1].text = view;
+	tokens[definition.nameOffset].text = view;
 	// The name inside the body means the instance (the injected class name), and is what a constructor is
 	// declared by.
-	for (size_t i = 2; i + 1 < tokens.size(); ++i) {
+	for (size_t i = definition.nameOffset + 1; i + 1 < tokens.size(); ++i) {
 		const TokenKind before = tokens[i - 1].kind;
 		if (tokens[i].kind == TokenKind::Identifier && tokens[i].text == definition.spelled
 			&& before != TokenKind::Dot && before != TokenKind::Arrow && before != TokenKind::ColonColon

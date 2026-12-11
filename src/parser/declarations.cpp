@@ -370,7 +370,7 @@ bool Parser::tryParseHelperFunction() {
 	return true;
 }
 
-void Parser::parseGlobalDeclaration() {
+void Parser::parseGlobalDeclaration(std::optional<uint32_t> leadingAlignment) {
 	VariableDeclaration declaration;
 
 	Type base;
@@ -394,11 +394,13 @@ void Parser::parseGlobalDeclaration() {
 		}
 		declaration.name = qualify(std::string(advance().text));
 		declareName(declaration.name, "variable");
+		parseVariableAlignment(declaration, leadingAlignment);
 		parseSamplerLocal(declaration);
 		if (!declaration.sampler) {
 			throw CompileError("the file-scope sampler \"" + declaration.name + "\" is initialised from "
 				"\"sampler(options)\" or a brace list only; a copy of another sampler is not lowered at file scope");
 		}
+		recordGlobalAlignment(declaration);
 		_unit.globals.push_back(std::move(declaration));
 		return;
 	}
@@ -415,9 +417,11 @@ void Parser::parseGlobalDeclaration() {
 
 	declaration.name = qualify(std::string(advance().text));
 	declareName(declaration.name, "variable");
+	parseVariableAlignment(declaration, leadingAlignment);
 
 	_unit.globals.push_back(parseGlobalDeclarator(std::move(declaration)));
 	recordConstant(_unit.globals.back(), false);
+	recordGlobalAlignment(_unit.globals.back());
 
 	// "constant float a = 1, b = a;" : the stars and brackets of the first name
 	// stay with it, and each further name starts from the shared type.
@@ -430,11 +434,21 @@ void Parser::parseGlobalDeclaration() {
 		}
 		another.name = qualify(std::string(advance().text));
 		declareName(another.name, "variable");
+		parseVariableAlignment(another, leadingAlignment);
 		_unit.globals.push_back(parseGlobalDeclarator(std::move(another)));
 		recordConstant(_unit.globals.back(), false);
+		recordGlobalAlignment(_unit.globals.back());
 	}
 
 	expect(TokenKind::Semicolon, "after a file-scope declaration");
+}
+
+// A file-scope variable's alignas, checked against its type and kept for alignof of its name.
+void Parser::recordGlobalAlignment(const VariableDeclaration& declaration) {
+	checkVariableAlignment(declaration);
+	if (declaration.alignment) {
+		_globalAlignments[declaration.name] = declaration.alignment;
+	}
 }
 
 // The array suffix and the required initialiser of one file-scope constant.
@@ -550,6 +564,7 @@ void Parser::parseTypedef() {
 	std::optional<StructDecl> definedStruct;
 
 	if (matchIdentifier("struct")) {
+		const std::optional<uint32_t> alignment = parseStructHeadAlignment();
 		std::string tag;
 		if (kind() == TokenKind::Identifier) {
 			tag = std::string(advance().text);
@@ -564,12 +579,16 @@ void Parser::parseTypedef() {
 		if (at(TokenKind::LBrace)) {
 			StructDecl decl;
 			decl.name = tag;
+			decl.alignment = alignment.value_or(0);
 			parseStructBody(decl);
 			anonymousStruct = tag.empty();
 			if (!anonymousStruct) {
 				declareName(tag, "struct");
 			}
 			definedStruct = std::move(decl);
+		} else if (alignment) {
+			throw CompileError("alignas on a typedef of the struct \"" + tag + "\" without a body; it goes on the "
+				"definition");
 		} else if (!tag.empty() && !_unit.findStruct(tag) && lookahead().kind == TokenKind::Semicolon
 			&& current().kind == TokenKind::Identifier) {
 			// "typedef struct Tag Name;" before Tag is defined: both names stay incomplete, so a use is rejected as an unknown type.

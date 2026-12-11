@@ -1,5 +1,7 @@
 #include "sema/emitter.h"
 
+#include "layout.h"
+
 namespace mslc {
 
 // An argument buffer is a struct with a texture or sampler member or one carrying [[id]] (the MSL
@@ -124,11 +126,16 @@ void Emitter::declareArgumentBufferResources() {
 		std::string members;
 		// Metal's argument encoder packs the members in declaration order, 8 bytes per element (a texture,
 		// a sampler or a pointer is 8 bytes aligned to 8), arrays contiguous; the ids say which slot, not where.
-		uint32_t offset = 0;
+		uint64_t offset = 0;
 		for (ArgumentMember& member: buffer.members) {
+			offset = alignTo(offset, std::max<uint32_t>(8, member.field->alignment));
+			const uint64_t size = uint64_t(8) * member.length;
+			if (offset + size > UINT32_MAX) {
+				throw CompileError("an argument buffer is larger than 4 GiB, which a buffer offset cannot hold");
+			}
 			const std::string layout = ", \"offset\": " + std::to_string(offset)
-				+ ", \"size\": " + std::to_string(8 * member.length);
-			offset += 8 * member.length;
+				+ ", \"size\": " + std::to_string(size);
+			offset += size;
 			const Type& type = member.field->type;
 			const std::string name = buffer.parameter->name + "." + member.field->name;
 			std::string json;

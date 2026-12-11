@@ -387,6 +387,9 @@ StatementPtr Parser::parseStatement() {
 	// declared earlier in the unit counts, since "Vertex vtx;" is a declaration
 	// and nothing else could start with those two words.
 	{
+		// An alignas ahead of a declaration is read first, so that what follows it is told to be a type before
+		// anything is parsed as one: "alignas(16) return;" is not a declaration.
+		const std::optional<uint32_t> leadingAlignment = parseAlignasList();
 		Type probe;
 		size_t nameTokens = 0;
 		const std::string name = kind() == TokenKind::Identifier || at(TokenKind::ColonColon)
@@ -413,6 +416,10 @@ StatementPtr Parser::parseStatement() {
 			|| atKeyword("enum") || atKeyword("typename") || atKeyword("device") || atKeyword("constant")
 			|| atKeyword("threadgroup") || atKeyword("thread");
 
+		if (leadingAlignment && !looksLikeType) {
+			throw CompileError("alignas applies to a variable declaration, and \"" + std::string(current().text)
+				+ "\" does not start one");
+		}
 		if (looksLikeType) {
 			statement->kind = StatementKind::DeclarationStatement;
 			VariableDeclaration declaration;
@@ -444,6 +451,7 @@ StatementPtr Parser::parseStatement() {
 			declaration.name = std::string(advance().text);
 			declareLocal(declaration.name);
 			noteLocal(declaration.name);
+			parseVariableAlignment(declaration, leadingAlignment);
 
 			// "float a[4]" and "float a[] = {...}": the length follows the name.
 			bool deduceLength = false;
@@ -466,7 +474,8 @@ StatementPtr Parser::parseStatement() {
 					throw CompileError("the reference \"" + declaration.name + "\" needs an initialiser");
 				}
 				declaration.initializer = parseAssignment();
-				recordObjectType(declaration.name, declaration.type);
+				checkVariableAlignment(declaration);
+				recordObjectType(declaration.name, declaration.type, declaration.alignment);
 				statement->declaration = std::move(declaration);
 				expect(TokenKind::Semicolon, "after a reference declaration");
 				return statement;
@@ -474,6 +483,7 @@ StatementPtr Parser::parseStatement() {
 
 			if (declaration.type.resource != ResourceKind::None) {
 				parseSamplerLocal(declaration);
+				checkVariableAlignment(declaration);
 				statement->declaration = std::move(declaration);
 				return statement;
 			}
@@ -483,7 +493,8 @@ StatementPtr Parser::parseStatement() {
 				deduceArrayLength(declaration);
 			}
 			recordConstant(declaration, true);
-			recordObjectType(declaration.name, declaration.type);
+			checkVariableAlignment(declaration);
+			recordObjectType(declaration.name, declaration.type, declaration.alignment);
 
 			// "T a, b = 1, c;" declares each name from the type before the first
 			// declarator's stars and brackets, which bind to that name alone.
@@ -496,7 +507,7 @@ StatementPtr Parser::parseStatement() {
 				auto next = std::make_unique<Statement>();
 				next->kind = StatementKind::DeclarationStatement;
 				next->line = line();
-				next->declaration = parseNextLocalDeclarator(base);
+				next->declaration = parseNextLocalDeclarator(base, leadingAlignment);
 				_declaratorTail.push_back(std::move(next));
 			}
 
@@ -514,7 +525,7 @@ StatementPtr Parser::parseStatement() {
 }
 
 // A declarator after the first in "T a, *b, c[2] = {...};", after its comma.
-VariableDeclaration Parser::parseNextLocalDeclarator(const Type& base) {
+VariableDeclaration Parser::parseNextLocalDeclarator(const Type& base, std::optional<uint32_t> leadingAlignment) {
 	VariableDeclaration another;
 	if (at(TokenKind::Ampersand)) {
 		throw CompileError("a reference after the first declarator is not lowered yet; "
@@ -528,6 +539,7 @@ VariableDeclaration Parser::parseNextLocalDeclarator(const Type& base) {
 	another.name = std::string(advance().text);
 	declareLocal(another.name);
 	noteLocal(another.name);
+	parseVariableAlignment(another, leadingAlignment);
 
 	bool deduceLength = false;
 	if (at(TokenKind::LBracket) && lookahead().kind != TokenKind::LBracket) {
@@ -541,7 +553,8 @@ VariableDeclaration Parser::parseNextLocalDeclarator(const Type& base) {
 		deduceArrayLength(another);
 	}
 	recordConstant(another, true);
-	recordObjectType(another.name, another.type);
+	checkVariableAlignment(another);
+	recordObjectType(another.name, another.type, another.alignment);
 	return another;
 }
 
