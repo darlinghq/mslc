@@ -241,7 +241,7 @@ private:
 	void includeDirective(pp::Cursor& cursor, const std::vector<Token>& line, const pp::Loc& at, bool import);
 	void lineDirective(pp::Cursor& cursor, const std::vector<Token>& line, const pp::Loc& at);
 	void pragmaDirective(pp::Cursor& cursor, const std::vector<Token>& line, const pp::Loc& at);
-	void applyPragma(pp::Cursor* cursor, std::string_view first, const pp::Loc& at);
+	void applyPragma(pp::Cursor* cursor, std::string_view first, const std::string& arguments, const pp::Loc& at);
 	bool evaluateCondition(pp::Cursor& cursor, const std::vector<Token>& line, const pp::Loc& at);
 	void requireNoExtra(const std::vector<Token>& line, size_t used, const char* directive,
 		const pp::Cursor& cursor) const;

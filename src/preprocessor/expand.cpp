@@ -412,8 +412,13 @@ void Preprocessor::scan(Cursor* cursor, std::deque<PPTok>& work, std::vector<PPT
 			if (start != std::string_view::npos) {
 				const size_t end = text.find_first_not_of(
 					"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_", start);
-				applyPragma(cursor, text.substr(start, end == std::string_view::npos ? end : end - start),
-					token.loc);
+				std::string arguments;
+				for (size_t i = end; i < text.size() && text[i] != '"'; ++i) {
+					if (text[i] != ' ' && text[i] != '\t') {
+						arguments += text[i];
+					}
+				}
+				applyPragma(cursor, text.substr(start, end == std::string_view::npos ? end : end - start), arguments, token.loc);
 			}
 			continue;
 		}

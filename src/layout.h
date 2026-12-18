@@ -45,6 +45,8 @@ struct FieldExtent {
 	uint64_t size;
 	uint32_t alignment;
 };
+// The alignment a field starts at: its type's, raised by its alignas; packed (on it or on its struct) leaves the alignas alone.
+uint32_t fieldAlignment(const StructDecl& decl, const StructField& field, uint32_t typeAlignment);
 FieldPlacement placeFields(const StructDecl& decl, const std::function<FieldExtent(const StructField&)>& memberOf);
 
 // The members a struct has in a buffer: its fields, with each anonymous union's members replaced by one byte array
@@ -58,6 +60,9 @@ struct StorageLayout {
 	// By field of the declaration: its member, and where it starts inside that member.
 	std::vector<size_t> memberOf;
 	std::vector<uint64_t> inSlot;
+	// By field: packed put it where a SPIR-V member of its type cannot be (an offset or a struct alignment that
+	// is not a multiple of the type's), so it is stored as bytes and read through a pointer aligned to 1.
+	std::vector<bool> unaligned;
 };
 StorageLayout storageLayoutOf(const StructDecl& decl, const std::function<FieldExtent(const StructField&)>& memberOf);
 

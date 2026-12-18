@@ -2018,10 +2018,6 @@ statement.
 
 mslc is stricter than Apple, each with a loud error:
 
-- `__attribute__((packed))` on a struct or field. Apple's layout (`struct { char c; float a; }` packed is size 5,
-  alignment 1) cannot be a SPIR-V buffer layout: `spirv-val` (vulkan1.3, also with `--scalar-block-layout`) refuses
-  "Structure member 1 at offset 1 is not aligned to 4" and "Array stride 5 must satisfy alignment 4", and every
-  buffer access mslc emits carries the natural `Aligned` operand.
 - Sizes and offsets of 4 GiB or more (`struct T { S s[16]; }` of an `alignas(1 << 28)` struct): a SPIR-V offset and
   stride are 32 bits. Apple compiles it.
 - `alignas(1 << 31)` and `alignas(-2147483647 - 1)`: the constant folder reports "overflows an int" or "not a power
@@ -2063,11 +2059,6 @@ mslc is stricter than Apple, each with a loud error:
   - a cast other than of a `sizeof` (`alignas(int(1u << 31))`, `alignas(short(-32768))`, `int(X)` of an enumerator);
   - `sizeof` of an expression (`sizeof(1u << 31)`), an enumerator that needs 64 bits (`enum E { X = 1L << 40 }`,
     or INT_MIN beside one past INT_MAX), and a shift as a template argument without parentheses (`T<1 << 31>`).
-- `aligned` on a variable, a local, a typedef or an enum (`typedef float __attribute__((aligned(16))) f16;`,
-  `enum __attribute__((aligned(16))) E`) and on an anonymous union or struct, on a class template's closing
-  `} __attribute__((aligned(16)));`; Apple accepts all of them.
-- A class template whose `alignas` depends on a parameter: two declarations of it are not compared with each other
-  (a constant one is). Explicit and partial specializations of a forward-declared template are not tracked.
 - `sizeof`/`alignof` of a call to a function template is typed for one template with no function beside it, whose
   parameters are concrete or exactly a type parameter by value. Refused with "not lowered" where Apple accepts:
   several templates of the name or a function beside it, a reference, pointer, `vec<T, N>` or class template instance
@@ -2112,11 +2103,9 @@ mslc is stricter than Apple, each with a loud error:
   float b[n[3]];` (an element of a const array as a length), a scoped enumerator passed to a `float` parameter of a
   plain function (`plain(K::ka)`), and a reference with no address space (`const auto &r = pk;`, `const float &r = x;`;
   Apple: "reference type must have explicit address space qualifier").
-- `using B = struct Fwd;` (a `struct` keyword in an alias).
 - Template forward declarations in odd orders: a constant `alignas(16)` forward, then a dependent `alignas(N)` forward,
   then a plain definition is refused (Apple accepts); a plain definition followed by a dependent-`alignas` forward is
   accepted (Apple refuses it with "'alignas' must be specified on definition").
-- `struct F *p` as a local or parameter without an address space is accepted; Apple refuses it.
 - A named `union U u;` local: mslc has no named unions at all.
 - A range-based `for` over anything but an array whose length its declaration gives (a local, a constant, a member or
   an element of one, with any indexes): Apple also takes a braced list, any other array expression (`(n++, arr)`),
@@ -2141,15 +2130,9 @@ mslc is stricter than Apple, each with a loud error:
   `T a, *p;`, and a member template's own parameter (`template <typename U> float h(U *p)` inside a class template).
   After any other name a `*` cannot be told from a product without reading the body, which needs the parameters
   bound. An over-accept.
-- Any other `__attribute__` on a struct or field (Apple accepts an unknown one with a warning).
-- A named `union U u;` local: mslc has no named unions at all. Nor a `class` at file scope
-  (`class C { public: float a; };`), an `enum` declared inside a function, or a class template as a member of a
-  struct (`struct F; struct S { template <typename T> struct F {...}; };`): each is refused by name, and Apple
-  accepts all three.
-- Declarations in conditions (`if`/`while`/`switch (T x = e)`, C++17 `if (init; cond)`) and range-for
-  (`for (alignas(16) float a : arr)`), with or without `alignas`.
-- A parenthesised declarator (`float(a)`) outside a local or a for initialiser (a struct field, file scope), and
-  `float(a) + 1;` as an expression statement (Apple accepts it with an unused-value warning).
+- A `class` at file scope (`class C { public: float a; };`), an `enum` declared inside a function, or a class template
+  as a member of a struct (`struct F; struct S { template <typename T> struct F {...}; };`): each is refused by name,
+  and Apple accepts all three.
 
 Two differences on references predate this work: `float &r = x;` in a function is accepted without the address space
 Apple requires (also as the variable of a range-based `for`), and `alignas(8)` on a reference to a 16-aligned struct
@@ -2162,6 +2145,68 @@ Apple's own compiler crashes (exit 139) when a kernel uses a struct whose forwar
 `alignas` (`struct alignas(1 << 30) Fwd; struct alignas(8) Fwd {...};`); the probe for that case has no kernel use.
 It also crashes on a class template declared with `alignas(16)` and again with `alignas(0)` or an ignored value, so
 those orders have no Apple answer; mslc applies the rules for a struct to them.
+
+## packed (#505)
+
+`__attribute__((packed))` (also `__packed__`) gives Apple's layout on a struct definition (after `struct`, after the
+closing brace, on `typedef struct {...} __attribute__((packed)) T;`), on a class template and its specializations, and
+on a field (after its name): every member starts at the next byte, a member's own `alignas` or `aligned` survives, the
+struct's `aligned`/`alignas` pads its size, an unpacked struct inside a packed one keeps its inner layout, and
+`sizeof`, `alignof` (also of a member) and array strides follow. `struct { char c; float a; }` packed is 5 bytes,
+alignment 1.
+
+In a buffer, a member that packed leaves where its SPIR-V type cannot be (an offset, or a struct alignment, that is
+not a multiple of the type's alignment) is declared as bytes, and is read and written as bytes: a load takes the byte
+array with `Aligned 1` and builds the value with one `OpBitcast` from a vector of bytes, a store does the reverse and
+writes exactly the member's bytes. The direct form, a pointer of the member's type with `Aligned 1`, is not valid
+SPIR-V: `spirv-val` refuses `OpLoad %uint %p Aligned 1` in every mode with "VUID-StandaloneSpirv-PhysicalStorageBuffer64-06314
+Memory accesses Aligned operand value 1 is too small, the largest scalar type is 4 bytes". An unpacked struct at an
+unaligned offset is a second laid-out form of that struct with every such member as bytes. Capabilities: `Int8` and
+`StorageBuffer8BitAccess` (what a `bool` or `uchar` in a buffer already needs), `Int16` or `Int64` only for a member
+of that width. Members that sit at an offset their type allows keep their type, so an unpacked struct and its module
+are unchanged. In thread and threadgroup memory a packed struct is a plain SPIR-V struct (logical memory has no layout,
+and mslc lowers no pointer cast into it); only `sizeof` and `alignof` see packed there. Values were compared against
+Apple's GPU in `tests/diffcheck/kernel/packed_layout.metal`; a member offset changed in the module makes that run fail.
+
+mslc differs from Apple's GPU where Apple's own result is not the source's meaning; mslc reads and writes the member's
+own bytes in each:
+
+- A reference bound to an unaligned member (`device uint &r = b[i].a;`, `device I &s = n[i].i;`). Apple accepts it with
+  `-Waddress-of-packed-member`, and its GPU then reads and stores through `r` at the address rounded down to a multiple
+  of 4 (for `struct packed { uchar c; uint a; }`, `r = v` on element 0 overwrote bytes 0 to 3, so `c` too;
+  `const device uint &r = in[i].a; o[i] = r + 1u;` reads there as well; elements whose member happens to sit at a
+  multiple of 4 are right, and the same access by value is right). mslc lowers the reference because it keeps the
+  address of the bytes inside the function; `&b[i].a` stays refused, as the address of any member is.
+- Seen in two independent reviews and re-run on Apple's GPU in the second, each against a twin kernel without the
+  construct: a
+  32-byte vector (`long3`, `ulong3`, `ulong4`) at an unaligned offset, where Apple also overwrites or zeroes the
+  neighbouring padding byte (`ulong2` matches); elements of an `array<uint, 3>` member of a packed struct, where Apple
+  differs from its own `uint a[3]` twin (0x01000020 against 0x20); and a dynamic index into a program-scope
+  `constant P table[3]` of an odd-sized packed struct, where Apple returns unrelated values.
+
+mslc is stricter than Apple, each with a loud error:
+
+- An unaligned member that is a matrix, a pointer or an atomic (`struct packed { char c; float2x2 m; }`, and an
+  `atomic_uint` in a packed struct with no alignment of its own, since that struct may start at any byte;
+  `packed, aligned(4)` with the atomic at offset 0 is lowered).
+- A copy straight from one buffer to another between the two laid-out forms of a struct that has a `packed_floatN`
+  member (`struct T { uchar c; packed_float3 pf; }` in a buffer of `T` and as a member of a packed struct:
+  `a[i].t = t[i];`): "an array is used where an array of another length or element type is expected". Copy through a
+  local (`T x = a[i].t; t[i] = x;`).
+- An unaligned `array<T, N>` member used as one value (`array<uint, 2> x = b[i].a;`); its elements are lowered.
+- The address of an unaligned member (`&b[i].a` as an argument or a pointer's initialiser): `&b[i].m` is not lowered
+  for any member.
+- `packed` on a forward declaration (`struct __attribute__((packed)) Fwd;`, which Apple's plain definition inherits),
+  on an anonymous union (`union __attribute__((packed)) {...}`; `packed` on the struct around it is lowered), on a
+  struct declared inside another struct, after the closing brace of a class template, before a field's type
+  (`__attribute__((packed)) float a;`), spelled `[[gnu::packed]]`, and on an enum (Apple: `sizeof` 1).
+- `typedef P __attribute__((packed)) PT;` (Apple ignores the attribute with a warning).
+- `#pragma pack(N)`, `#pragma pack(push, N)` and `_Pragma("pack(N)")`, with N a number or a macro (`#define AL 1`,
+  `#pragma pack(push, AL)`; Apple expands it): Apple packs the structs that follow (`sizeof` 5 for
+  `{ char c; float a; }`); mslc keeps no pack state and refuses the pragma instead of dropping it. Only `pack()`,
+  `pack(push)`, `pack(pop)` and `pack(show)` are accepted, since they set no alignment; a label
+  (`pack(push, name)`, `pack(pop, name)`) is refused with the rest, which Apple accepts. Write
+  `__attribute__((packed))`.
 
 ## A sample offset that is computed
 

@@ -588,6 +588,7 @@ void Emitter::emitReferenceDeclaration(const VariableDeclaration& declaration) {
 		? nullptr : _unit.findStruct(referenced.namedType);
 	binding.readOnly = constReference || rootReadOnly;
 	binding.isAddress = true;
+	binding.allBytesStruct = _types.isAllBytesStruct(pointee);
 	binding.packedUnknown = packedUnknown;
 	_bindings[declaration.name] = binding;
 }

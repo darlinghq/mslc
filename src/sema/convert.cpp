@@ -72,8 +72,71 @@ Id Emitter::loadFrom(Id pointer, Id pointeeType) {
 // no exemption for an aggregate: the VUID is about the access, not the type
 // it accesses, and a float3 element is the first aggregate load mslc emits.
 std::vector<uint32_t> Emitter::alignedOperands(Id pointer, Id pointeeType) const {
+	// The bytes of an unaligned member are read and written as bytes, which is all the alignment they have.
+	const auto bytes = _byteAddresses.find(pointer);
+	if ((bytes != _byteAddresses.end() && !_types.isBool(bytes->second)) || _unalignedBools.count(pointer) > 0) {
+		return { static_cast<uint32_t>(spirv::MemoryAccess::Aligned), 1u };
+	}
 	return { static_cast<uint32_t>(spirv::MemoryAccess::Aligned),
 		_types.alignmentOf(pointeeType, _packedAddresses.count(pointer) > 0) };
+}
+
+bool Emitter::isByteStorage(Id type) const {
+	return _types.byteSlotBytes(type) != 0 || _types.byteSlotBytes(_types.arrayElement(type)) != 0;
+}
+
+// OpBitcast between a vector of bytes and a scalar puts the lower-numbered byte in the lower-order bits, which
+// is the order the buffer holds them in. Eight bytes go through two words, a vector having at most four lanes.
+Id Emitter::scalarFromBytes(Id bytes, Id type) {
+	const Id byteType = _types.scalar(ScalarKind::UChar);
+	const uint32_t count = _types.byteSlotBytes(_builder.typeOf(bytes));
+	if (count == 0 || count * 8 != _types.bitWidth(type) || _types.vectorWidth(type) != 1) {
+		throw CompileError("the bytes of an unaligned member are read as a value of another size");
+	}
+	std::vector<uint32_t> parts;
+	for (uint32_t i = 0; i < count; ++i) {
+		parts.push_back(_builder.emitTyped(spirv::OpCompositeExtract, byteType, { bytes, i }));
+	}
+	if (count == 1) {
+		return type == byteType ? parts[0] : _builder.emitTyped(spirv::OpBitcast, type, { parts[0] });
+	}
+	if (count == 8) {
+		const Id quad = _types.vector(ScalarKind::UChar, 4);
+		const Id low = _builder.emitTyped(spirv::OpCompositeConstruct, quad, { parts[0], parts[1], parts[2], parts[3] });
+		const Id high = _builder.emitTyped(spirv::OpCompositeConstruct, quad, { parts[4], parts[5], parts[6], parts[7] });
+		return _builder.emitTyped(spirv::OpBitcast, type, { _builder.emitTyped(spirv::OpCompositeConstruct,
+			_types.vector(ScalarKind::UInt, 2), { _builder.emitTyped(spirv::OpBitcast, _uintType, { low }),
+				_builder.emitTyped(spirv::OpBitcast, _uintType, { high }) }) });
+	}
+	return _builder.emitTyped(spirv::OpBitcast, type,
+		{ _builder.emitTyped(spirv::OpCompositeConstruct, _types.vector(ScalarKind::UChar, count), parts) });
+}
+
+Id Emitter::scalarToBytes(Id value, Id slotType) {
+	const Id byteType = _types.scalar(ScalarKind::UChar);
+	const Id type = _builder.typeOf(value);
+	const uint32_t count = _types.byteSlotBytes(slotType);
+	if (count == 0 || count * 8 != _types.bitWidth(type) || _types.vectorWidth(type) != 1) {
+		throw CompileError("a value is written to the bytes of an unaligned member of another size");
+	}
+	std::vector<uint32_t> parts;
+	const auto split = [&](Id lanes, uint32_t width) {
+		for (uint32_t i = 0; i < width; ++i) {
+			parts.push_back(_builder.emitTyped(spirv::OpCompositeExtract, byteType, { lanes, i }));
+		}
+	};
+	if (count == 1) {
+		parts.push_back(type == byteType ? value : _builder.emitTyped(spirv::OpBitcast, byteType, { value }));
+	} else if (count == 8) {
+		const Id words = _builder.emitTyped(spirv::OpBitcast, _types.vector(ScalarKind::UInt, 2), { value });
+		for (uint32_t word = 0; word < 2; ++word) {
+			split(_builder.emitTyped(spirv::OpBitcast, _types.vector(ScalarKind::UChar, 4),
+				{ _builder.emitTyped(spirv::OpCompositeExtract, _uintType, { words, word }) }), 4);
+		}
+	} else {
+		split(_builder.emitTyped(spirv::OpBitcast, _types.vector(ScalarKind::UChar, count), { value }), count);
+	}
+	return _builder.emitTyped(spirv::OpCompositeConstruct, slotType, parts);
 }
 
 Id Emitter::packedVectorAddress(Id storageAddress, Id vectorType) {
@@ -84,13 +147,13 @@ Id Emitter::packedVectorAddress(Id storageAddress, Id vectorType) {
 }
 
 Id Emitter::boolAddress(Id storageAddress, Id boolType) {
-	_boolAddresses.emplace(storageAddress, boolType);
+	_byteAddresses.emplace(storageAddress, boolType);
 	return storageAddress;
 }
 
 Id Emitter::valueTypeAt(Id address) const {
-	const auto bytes = _boolAddresses.find(address);
-	return bytes != _boolAddresses.end() ? bytes->second
+	const auto bytes = _byteAddresses.find(address);
+	return bytes != _byteAddresses.end() ? bytes->second
 		: _types.pointeeOf(_builder.typeOf(address));
 }
 
@@ -136,19 +199,21 @@ Id Emitter::boolToStorage(Id value) {
 }
 
 Id Emitter::loadFromBuffer(Id pointer, Id pointeeType) {
-	const auto bytes = _boolAddresses.find(pointer);
-	const Id loadedType = bytes == _boolAddresses.end()
+	const auto bytes = _byteAddresses.find(pointer);
+	const Id loadedType = bytes == _byteAddresses.end()
 		? pointeeType : _types.pointeeOf(_builder.typeOf(pointer));
 	std::vector<uint32_t> operands = alignedOperands(pointer, pointeeType);
 	operands.insert(operands.begin(), pointer);
 	const Id loaded = _builder.emitTyped(spirv::OpLoad, loadedType, operands);
-	return bytes == _boolAddresses.end() ? loaded : boolFromStorage(loaded, bytes->second);
+	return bytes == _byteAddresses.end() ? loaded
+		: _types.isBool(bytes->second) ? boolFromStorage(loaded, bytes->second) : convert(loaded, loadedType, bytes->second);
 }
 
 void Emitter::storeIntoBuffer(Id pointer, Id value) {
 	const Id pointeeType = valueTypeAt(pointer);
-	if (_boolAddresses.count(pointer) > 0) {
-		value = boolToStorage(value);
+	if (_byteAddresses.count(pointer) > 0) {
+		value = _types.isBool(pointeeType) ? boolToStorage(value)
+			: convert(value, _builder.typeOf(value), _types.pointeeOf(_builder.typeOf(pointer)));
 	}
 
 	// Inserted one at a time: insert(pos, a, b) with two integers is the
@@ -253,8 +318,9 @@ Id Emitter::convertStruct(Id value, const TypeTable::StructForm& from,
 			{ value, static_cast<uint32_t>(i) });
 		TypeTable::StructForm memberForm;
 
-		if (from.declared[i] != to.declared[i] && _types.arrayElement(from.declared[i]) != InvalidId) {
-			member = convertArray(member, from.declared[i], to.declared[i]);
+		if (from.declared[i] != to.declared[i]
+			&& (_types.arrayElement(from.declared[i]) != InvalidId || isByteStorage(from.declared[i]) || isByteStorage(to.declared[i]))) {
+			member = convert(member, from.declared[i], to.declared[i]);
 		} else if (from.declared[i] != to.declared[i] && _types.structForm(from.declared[i], memberForm)) {
 			member = convert(member, from.declared[i], to.declared[i]);
 		} else if (from.declared[i] != to.declared[i] && _types.isBool(from.value[i])) {
@@ -295,6 +361,30 @@ Id Emitter::composeStruct(Id type, const std::vector<uint32_t>& parts) {
 Id Emitter::convert(Id value, Id fromType, Id toType) {
 	if (fromType == toType) {
 		return value;
+	}
+
+	// The bytes of an unaligned member and its value: a scalar is one slot, a vector an array of one per component.
+	if (_types.byteSlotBytes(fromType) != 0) {
+		return scalarFromBytes(value, toType);
+	}
+	if (_types.byteSlotBytes(toType) != 0) {
+		return scalarToBytes(value, toType);
+	}
+	if (const Id slot = _types.arrayElement(fromType); _types.byteSlotBytes(slot) != 0 && _types.vectorWidth(toType) > 1) {
+		std::vector<uint32_t> lanes;
+		for (uint32_t lane = 0; lane < _types.vectorWidth(toType); ++lane) {
+			lanes.push_back(scalarFromBytes(_builder.emitTyped(spirv::OpCompositeExtract, slot, { value, lane }),
+				_types.componentOf(toType)));
+		}
+		return _builder.emitTyped(spirv::OpCompositeConstruct, toType, lanes);
+	}
+	if (const Id slot = _types.arrayElement(toType); _types.byteSlotBytes(slot) != 0 && _types.vectorWidth(fromType) > 1) {
+		std::vector<uint32_t> lanes;
+		for (uint32_t lane = 0; lane < _types.vectorWidth(fromType); ++lane) {
+			lanes.push_back(scalarToBytes(_builder.emitTyped(spirv::OpCompositeExtract, _types.componentOf(fromType),
+				{ value, lane }), slot));
+		}
+		return _builder.emitTyped(spirv::OpCompositeConstruct, toType, lanes);
 	}
 
 	// An array of one layout as the same array of another (a stride differs between a buffer's

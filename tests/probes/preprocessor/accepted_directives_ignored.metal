@@ -4,7 +4,8 @@
 // effect. The guard is that rejecting an unknown directive did not start
 // rejecting these.
 // DISASM: OpCapability Shader
-#pragma pack(1)
+#pragma unroll
+#pragma pack()
 #undef ACCEPTED_DIRECTIVES_IGNORED
 #line 1 "ignored.metal"
 kernel void accepted_directives_ignored(device uint* out [[buffer(0)]],

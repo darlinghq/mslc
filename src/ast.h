@@ -668,6 +668,8 @@ struct StructField {
 	uint32_t alternativeAlignment = 0;
 	// alignas on the anonymous union this member belongs to.
 	uint32_t unionAlignment = 0;
+	// __attribute__((packed)) on the field: it starts at the next byte, or at its own alignas when it has one.
+	bool isPacked = false;
 };
 
 struct StructDecl {
@@ -680,6 +682,8 @@ struct StructDecl {
 	uint32_t unionCount = 0;
 	// alignas on the struct itself; 0 when none.
 	uint32_t alignment = 0;
+	// __attribute__((packed)) on the struct: every field is placed as a packed field is.
+	bool isPacked = false;
 	// The class template this is an instance of and the arguments it was made with; empty for a plain
 	// struct. A function template's parameter "Box<T>" deduces T from these.
 	std::string classTemplate;

@@ -1045,19 +1045,22 @@ bool Emitter::isAddressable(const Expression& operand) {
 
 // The field a member expression names when its object is not a bound place but has a type here: the pointee of an
 // address, (&t)->b.
-const StructField* Emitter::typedMember(const Expression& member) {
+const StructField* Emitter::typedMember(const Expression& member, const StructDecl** ownerOut) {
 	const std::optional<Type> object = sizeofExpressionType(*member.left);
 	const StructDecl* owner = object && !object->arrayLength && object->isPointer == member.isArrow
 		&& !object->namedType.empty() ? _unit.findStruct(object->namedType) : nullptr;
 	std::string name;
 	const size_t field = owner ? fieldIndexOf(*owner, member.memberName, name) : 0;
+	if (ownerOut && owner && field != owner->fields.size()) {
+		*ownerOut = owner;
+	}
 	return owner && field != owner->fields.size() ? &owner->fields[field] : nullptr;
 }
 
 // The alignment of an operand's type, raised by the alignas of the local or the member it names: that is the
 // alignment of the object, which the type alone does not say. An element, a swizzle, arithmetic and a literal are
 // values of their type.
-const StructField* Emitter::qualifiedMember(const Expression& expression) {
+const StructField* Emitter::qualifiedMember(const Expression& expression, const StructDecl** ownerOut) {
 	const size_t scope = expression.kind == ExpressionKind::Identifier ? expression.name.rfind("::") : std::string::npos;
 	if (scope == std::string::npos || scope == 0) {
 		return nullptr;
@@ -1065,12 +1068,16 @@ const StructField* Emitter::qualifiedMember(const Expression& expression) {
 	const StructDecl* owner = _unit.findStruct(expression.name.substr(0, scope));
 	std::string name;
 	const size_t field = owner ? fieldIndexOf(*owner, expression.name.substr(scope + 2), name) : 0;
+	if (ownerOut && owner && field != owner->fields.size()) {
+		*ownerOut = owner;
+	}
 	return owner && field != owner->fields.size() ? &owner->fields[field] : nullptr;
 }
 
 uint64_t Emitter::alignofOperand(const Expression& operand) {
-	if (const StructField* member = qualifiedMember(operand)) {
-		return std::max<uint64_t>(alignofType(member->type, _unit), member->alignment);
+	const StructDecl* qualifiedOwner = nullptr;
+	if (const StructField* member = qualifiedMember(operand, &qualifiedOwner)) {
+		return fieldAlignment(*qualifiedOwner, *member, static_cast<uint32_t>(alignofType(member->type, _unit)));
 	}
 	const std::optional<Type> type = sizeofExpressionType(operand);
 	if (!type) {
@@ -1089,9 +1096,9 @@ uint64_t Emitter::alignofOperand(const Expression& operand) {
 		std::string name;
 		const size_t field = owner ? fieldIndexOf(*owner, operand.memberName, name) : 0;
 		if (owner && field != owner->fields.size()) {
-			alignment = std::max<uint64_t>(alignment, owner->fields[field].alignment);
-		} else if (const StructField* typed = owner ? nullptr : typedMember(operand)) {
-			alignment = std::max<uint64_t>(alignment, typed->alignment);
+			alignment = fieldAlignment(*owner, owner->fields[field], static_cast<uint32_t>(alignment));
+		} else if (const StructDecl* typedOwner = nullptr; const StructField* typed = owner ? nullptr : typedMember(operand, &typedOwner)) {
+			alignment = fieldAlignment(*typedOwner, *typed, static_cast<uint32_t>(alignment));
 		}
 	}
 	return alignment;

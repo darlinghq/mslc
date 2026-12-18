@@ -240,7 +240,7 @@ ExpressionPtr Parser::parseSizeof() {
 			expression->isSizeof = true;
 			expression->intValue = measureType(type);
 			if (wantsAlignment && elements == 0) {
-				expression->intValue = std::max<uint64_t>(expression->intValue, field->alignment);
+				expression->intValue = fieldAlignment(*owner, *field, static_cast<uint32_t>(expression->intValue));
 			}
 			expression->left.reset();
 			return expression;

@@ -280,6 +280,8 @@ struct Binding {
 	bool isBuffer = false;
 	bool readOnly = false;
 	bool isAddress = false;
+	// A reference to a struct that is an unaligned member of a packed one: its members are bytes.
+	bool allBytesStruct = false;
 	bool ownAddress = false;
 	// True for a helper's device or constant pointer parameter bound as a pointer
 	// to one element (the argument's element, or element 0 of the buffer it

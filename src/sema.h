@@ -47,6 +47,7 @@ private:
 	std::map<std::string, spirv::Id> _structs;
 	std::map<std::string, spirv::Id> _valueStructs;
 	std::map<std::string, spirv::Id> _elementStructs;
+	std::map<std::string, spirv::Id> _allBytesStructs;
 	// The size in bytes of each array-element struct, which is the stride an
 	// array of that struct steps by.
 	std::map<spirv::Id, uint32_t> _structSizes;
@@ -59,6 +60,9 @@ private:
 
 	std::map<std::pair<uint32_t, uint32_t>, spirv::Id> _packedStorage;
 	bool _storage8Declared = false;
+	std::map<uint32_t, spirv::Id> _byteSlots;
+	std::map<spirv::Id, uint32_t> _byteSlotBytes;
+	mutable std::map<std::string, uint32_t> _storageAlignments;
 
 	spirv::Id _voidType = spirv::InvalidId;
 	std::map<std::tuple<ResourceKind, ScalarKind, bool, bool>, spirv::Id> _images;
@@ -75,7 +79,9 @@ private:
 	// matrix member goes through this. Does nothing for any other member type.
 	void decorateMatrixMember(spirv::Id structure, uint32_t member, spirv::Id type);
 
-	std::vector<spirv::Id> storageTypesFor(const std::string& name,
+	// allBytes: the form a struct has as an unaligned member of a packed one, with every member that needs an
+	// alignment stored as bytes.
+	std::vector<spirv::Id> storageTypesFor(const std::string& name, bool allBytes,
 		const std::vector<spirv::Id>& valueTypes);
 
 public:
@@ -131,6 +137,7 @@ public:
 	// How a bool or a bool vector is held in a buffer: a byte, or an array of
 	// bytes, one per lane. Declares the 8-bit storage capability the first time.
 	spirv::Id boolStorage(spirv::Id boolType);
+	void requireByteStorage();
 
 	// The shape of a matrix, or null when the id is not a matrix this table
 	// created.
@@ -210,6 +217,12 @@ public:
 
 	// The members a struct has in a buffer (see StorageLayout), laid out the way Metal lays it out.
 	StorageLayout storageLayoutFor(const StructDecl& decl) const;
+	uint32_t storageAlignmentOf(const Type& type) const;
+	// The byte array a member packed has left unaligned is stored as (StorageLayout::unaligned): one byte per
+	// byte of its components. byteSlotBytes is its length, or 0 for any other type.
+	spirv::Id byteSlot(uint32_t bytes);
+	uint32_t byteSlotBytes(spirv::Id type) const;
+	spirv::Id byteSlotFor(const Type& type, const std::string& what);
 
 	// The member types of a struct, where each one starts in a buffer, and the
 	// struct's own size, laid out the way Metal lays it out. False when the name
@@ -220,7 +233,8 @@ public:
 	// The same struct as the element of an array of it: the members with their
 	// offsets, and no Block decoration, since Vulkan requires a struct nested in
 	// a Block to be laid out and rejects a Block-decorated one inside an array.
-	spirv::Id arrayElementStruct(const std::string& name);
+	spirv::Id arrayElementStruct(const std::string& name, bool allBytes = false);
+	bool isAllBytesStruct(spirv::Id type) const;
 
 	// The Block-decorated struct that wraps a buffer's elements, as
 	// { T runtime_array[] }. It has to be a struct rather than a bare T because

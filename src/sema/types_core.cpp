@@ -118,12 +118,16 @@ Id TypeTable::packedStorage(ScalarKind kind, uint32_t width) {
 // a vector, which is stored lane by lane because a bool3's fourth byte is padding
 // that Apple leaves alone. A load compares each byte with zero and a store writes
 // 0 or 1 (see Emitter::boolFromStorage and boolToStorage).
-spirv::Id TypeTable::boolStorage(spirv::Id boolType) {
+void TypeTable::requireByteStorage() {
 	if (!_storage8Declared) {
 		_builder.emit(spirv::OpCapability,
 			{ static_cast<uint32_t>(spirv::Capability::StorageBuffer8BitAccess) });
 		_storage8Declared = true;
 	}
+}
+
+spirv::Id TypeTable::boolStorage(spirv::Id boolType) {
+	requireByteStorage();
 
 	const uint32_t width = vectorWidth(boolType);
 	return width > 1 ? packedStorage(ScalarKind::UChar, width) : scalar(ScalarKind::UChar);
@@ -131,11 +135,33 @@ spirv::Id TypeTable::boolStorage(spirv::Id boolType) {
 
 // The types a struct's members have where the struct is laid out, which are the
 // value types except for the packed and the bool ones.
-std::vector<Id> TypeTable::storageTypesFor(const std::string& name, const std::vector<Id>& valueTypes) {
+std::vector<Id> TypeTable::storageTypesFor(const std::string& name, bool allBytes, const std::vector<Id>& valueTypes) {
 	std::vector<Id> types = valueTypes;
-	const std::vector<StructField> members = storageLayoutFor(*_unit.findStruct(name)).members;
+	const StructDecl& decl = *_unit.findStruct(name);
+	const StorageLayout layout = storageLayoutFor(decl);
+	std::vector<bool> unaligned(types.size(), false);
+	for (size_t i = 0; i < decl.fields.size(); ++i) {
+		unaligned[layout.memberOf[i]] = decl.fields[i].unionId == 0
+			&& (decl.fields[i].type.scalar != ScalarKind::Bool || !decl.fields[i].type.namedType.empty())
+			&& (allBytes ? storageAlignmentOf(decl.fields[i].type) > 1 : layout.unaligned[i]);
+	}
 	for (size_t i = 0; i < types.size(); ++i) {
-		const Type& field = members[i].type;
+		const Type& field = layout.members[i].type;
+		if (unaligned[i]) {
+			// The array of an unaligned array member keeps its strides; each element is the bytes.
+			Id slot = !field.namedType.empty() && !field.isPointer ? arrayElementStruct(field.namedType, true)
+				: byteSlotFor(field, "the member \"" + layout.members[i].name + "\" of \"" + name + "\"");
+			if (field.arrayLength) {
+				const std::vector<uint32_t> strides = arrayStrides(field, &_unit);
+				std::vector<uint32_t> lengths { *field.arrayLength };
+				lengths.insert(lengths.end(), field.innerArrayLengths.begin(), field.innerArrayLengths.end());
+				for (size_t dimension = lengths.size(); dimension-- > 0;) {
+					slot = laidOutArray(slot, lengths[dimension], strides[dimension]);
+				}
+			}
+			types[i] = slot;
+			continue;
+		}
 		if (field.isPointer) {
 			continue;
 		}
@@ -424,6 +450,11 @@ const std::string* TypeTable::structNameOf(spirv::Id type, bool* laidOut) const 
 			name = &key;
 		}
 	}
+	for (const auto& [key, id]: _allBytesStructs) {
+		if (id == type) {
+			name = &key;
+		}
+	}
 	for (const auto& [key, id]: _valueStructs) {
 		if (id == type) {
 			name = &key;
@@ -447,8 +478,17 @@ bool TypeTable::structForm(spirv::Id type, StructForm& out) {
 	out.name = *name;
 	out.value.clear();
 	structMembersFor(out.name, out.value, offsets, size);
-	out.declared = laidOut ? storageTypesFor(out.name, out.value) : out.value;
+	out.declared = laidOut ? storageTypesFor(out.name, isAllBytesStruct(type), out.value) : out.value;
 	return true;
+}
+
+bool TypeTable::isAllBytesStruct(spirv::Id type) const {
+	for (const auto& [key, id]: _allBytesStructs) {
+		if (id == type) {
+			return true;
+		}
+	}
+	return false;
 }
 
 spirv::Id TypeTable::array(spirv::Id element, uint32_t length) {

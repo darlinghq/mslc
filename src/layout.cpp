@@ -98,6 +98,10 @@ VectorLayout memberLayout(const Type& type, const TranslationUnit* unit) {
 	return layout;
 }
 
+uint32_t fieldAlignment(const StructDecl& decl, const StructField& field, uint32_t typeAlignment) {
+	return std::max(decl.isPacked || field.isPacked ? 1u : typeAlignment, field.alignment);
+}
+
 FieldPlacement placeFields(const StructDecl& decl, const std::function<FieldExtent(const StructField&)>& memberOf) {
 	FieldPlacement placement;
 	placement.offsets.resize(decl.fields.size());
@@ -107,7 +111,7 @@ FieldPlacement placeFields(const StructDecl& decl, const std::function<FieldExte
 		if (first.unionId == 0) {
 			const FieldExtent member = memberOf(first);
 			// A field's alignas raises where it starts and the struct's alignment, not an array's stride.
-			const uint32_t alignment = std::max(member.alignment, first.alignment);
+			const uint32_t alignment = fieldAlignment(decl, first, member.alignment);
 			offset = alignTo(offset, alignment);
 			placement.offsets[i++] = offset;
 			offset += member.size;
@@ -119,7 +123,7 @@ FieldPlacement placeFields(const StructDecl& decl, const std::function<FieldExte
 		uint32_t unionAlignment = 1;
 		while (end < decl.fields.size() && decl.fields[end].unionId == first.unionId) {
 			const StructField& member = decl.fields[end++];
-			unionAlignment = std::max({ unionAlignment, memberOf(member).alignment, member.alignment,
+			unionAlignment = std::max({ unionAlignment, fieldAlignment(decl, member, memberOf(member).alignment),
 				member.alternativeAlignment, member.unionAlignment });
 		}
 		const uint64_t start = alignTo(offset, unionAlignment);
@@ -129,7 +133,7 @@ FieldPlacement placeFields(const StructDecl& decl, const std::function<FieldExte
 			for (; alternative < end && decl.fields[alternative].alternative == decl.fields[i].alternative; ++alternative) {
 				const StructField& field = decl.fields[alternative];
 				const FieldExtent member = memberOf(field);
-				const uint32_t memberAlignment = std::max(member.alignment, field.alignment);
+				const uint32_t memberAlignment = fieldAlignment(decl, field, member.alignment);
 				cursor = alignTo(cursor, memberAlignment);
 				placement.offsets[alternative] = cursor;
 				cursor += member.size;

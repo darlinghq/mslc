@@ -249,7 +249,7 @@ private:
 	void parseDeclaration();
 	StructDecl parseStructDeclaration();
 	class LocalScope;
-	void parseStructBody(StructDecl& decl, uint32_t headAligned = 0);
+	void parseStructBody(StructDecl& decl, uint32_t headAligned = 0, bool headPacked = false);
 	void parseStructItem(StructDecl& decl, std::optional<LocalScope>& memberScope);
 	bool atAnonymousAggregate() const;
 	void parseAnonymousAggregate(StructDecl& decl, std::optional<LocalScope>& memberScope, bool inUnion);
@@ -451,7 +451,7 @@ private:
 	void parseClassTemplate(ClassTemplate& declaration);
 	void describeClassTemplate(ClassTemplate& declaration);
 	void checkSameParameters(const ClassTemplate& earlier, ClassTemplate& later, bool take) const;
-	void parseClassSpecialization(ClassTemplate& specialization, size_t first);
+	void parseClassSpecialization(ClassTemplate& specialization, size_t first, bool packedHead);
 	// "Name<arguments>" and the qualified name of the instance over these arguments.
 	std::pair<std::string, std::string> instanceName(const TemplateText& declaration,
 		const std::vector<TemplateArgument>& arguments) const;
@@ -877,16 +877,18 @@ private:
 	struct StructHead {
 		std::optional<uint32_t> requested;
 		uint32_t aligned = 0;
+		bool packed = false;
 	};
-	StructHead parseStructHeadAlignment();
+	StructHead parseStructHeadAlignment(bool allowPacked = false);
 	// The same specifiers where a variable declaration starts.
-	StructHead parseAlignmentSpecifiers();
+	StructHead parseAlignmentSpecifiers(bool allowPacked = false);
 	bool atAttributedVariable() const;
 	bool castExpressionAhead();
 	void skipClosingAttributes(const std::vector<TemplateParameter>& parameters);
 	// The "__attribute__((...))" lists at the current token: the greatest aligned(N), 16 for a bare aligned, 0 for none.
-	// A few names Apple accepts with no effect are dropped; any other attribute is refused.
-	uint32_t parseGnuAlignedList();
+	// "packed" sets *packed, and is refused where the caller has nowhere to keep it. A few names Apple accepts with no effect
+	// are dropped; any other attribute is refused.
+	uint32_t parseGnuAlignedList(bool* packed = nullptr);
 	// Records one declaration of a tag against the earlier ones and refuses what Apple refuses. Returns the
 	// __attribute__((aligned)) alignment the tag has so far, which a definition inherits.
 	uint32_t noteTagDeclaration(const std::string& tag, std::optional<uint32_t> requested, uint32_t aligned,

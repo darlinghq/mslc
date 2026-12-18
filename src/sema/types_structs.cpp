@@ -4,6 +4,9 @@ namespace mslc {
 
 uint32_t TypeTable::alignmentOf(Id type, bool packed) const {
 	const uint32_t bits = bitWidth(type);
+	if (isAllBytesStruct(type)) {
+		return 1;
+	}
 	if (bits == 0 && storageClassOf(type)) {
 		// A pointer held in a buffer, as a struct's pointer member is: 8 bytes.
 		return 8;
@@ -26,7 +29,8 @@ uint32_t TypeTable::alignmentOf(Id type, bool packed) const {
 			alignment = std::max(alignment, memberLayout(field.type, &_unit).alignment);
 		}
 
-		return alignment;
+		// A packed struct is only as aligned as packed left it.
+		return std::min(alignment, structElementLayout(*name, _unit).alignment);
 	}
 
 	// bitWidth is the component's width, so the element's own size comes from the
@@ -206,10 +210,71 @@ Id TypeTable::pointer(spirv::StorageClassValue storageClass, Id pointee) {
 // False when no struct of that name is declared, so a caller can say so rather
 // than guess.
 StorageLayout TypeTable::storageLayoutFor(const StructDecl& decl) const {
-	return storageLayoutOf(decl, [&](const StructField& field) {
-		const VectorLayout layout = memberLayout(field.type, &_unit);
-		return FieldExtent{ layout.size, layout.alignment };
+	StorageLayout layout = storageLayoutOf(decl, [&](const StructField& field) {
+		const VectorLayout member = memberLayout(field.type, &_unit);
+		return FieldExtent{ member.size, member.alignment };
 	});
+	for (size_t i = 0; i < decl.fields.size(); ++i) {
+		const uint32_t needed = storageAlignmentOf(decl.fields[i].type);
+		layout.unaligned.push_back((layout.offsets[layout.memberOf[i]] + layout.inSlot[i]) % needed != 0
+			|| layout.alignment % needed != 0);
+	}
+	return layout;
+}
+
+// The alignment spirv-val asks of a member of this type: a scalar's size, a vector's Metal alignment, an array's
+// element's, and for a struct the greatest of the members it does not store as bytes.
+uint32_t TypeTable::storageAlignmentOf(const Type& type) const {
+	if (type.isPointer) {
+		return 8;
+	}
+	if (type.namedType.empty()) {
+		return type.resource != ResourceKind::None ? 1 : std::max(1u, elementLayout(type).alignment);
+	}
+	const StructDecl* decl = _unit.findStruct(type.namedType);
+	if (!decl) {
+		return 1;
+	}
+	if (const auto known = _storageAlignments.find(decl->name); known != _storageAlignments.end()) {
+		return known->second;
+	}
+	const StorageLayout layout = storageLayoutFor(*decl);
+	uint32_t alignment = 1;
+	for (size_t i = 0; i < decl->fields.size(); ++i) {
+		if (!layout.unaligned[i]) {
+			alignment = std::max(alignment, storageAlignmentOf(decl->fields[i].type));
+		}
+	}
+	// Kept: a struct's layout asks for each nested struct's, which would otherwise be worked out once per path to it.
+	_storageAlignments[decl->name] = alignment;
+	return alignment;
+}
+
+// The bytes an unaligned member is stored as. Not an array to arrayElement: only a slot converts to a value.
+Id TypeTable::byteSlot(uint32_t bytes) {
+	Id& cached = _byteSlots[bytes];
+	if (cached == InvalidId) {
+		requireByteStorage();
+		const Id length = _builder.emitDeclTyped(spirv::OpConstant, scalar(ScalarKind::UInt), { bytes });
+		cached = _builder.emitDecl(spirv::OpTypeArray, { scalar(ScalarKind::UChar), length });
+		_builder.emit(spirv::OpDecorate, { cached, static_cast<uint32_t>(spirv::Decoration::ArrayStride), 1u });
+		_byteSlotBytes.emplace(cached, bytes);
+	}
+	return cached;
+}
+
+uint32_t TypeTable::byteSlotBytes(Id type) const {
+	const auto found = _byteSlotBytes.find(type);
+	return found == _byteSlotBytes.end() ? 0 : found->second;
+}
+
+Id TypeTable::byteSlotFor(const Type& type, const std::string& what) {
+	if (type.isPointer || !type.namedType.empty() || type.isMatrix() || type.isAtomic) {
+		throw CompileError(what + " is a pointer, a matrix or an atomic that packed puts at an offset its type "
+			"cannot have in SPIR-V, which is lowered for a scalar, a vector and a struct of them only");
+	}
+	const uint32_t bytes = storageBytesOf(type.scalar);
+	return type.vectorWidth > 1 ? laidOutArray(byteSlot(bytes), type.vectorWidth, bytes) : byteSlot(bytes);
 }
 
 bool TypeTable::structMembersFor(const std::string& name, std::vector<Id>& outTypes,
@@ -286,9 +351,10 @@ bool TypeTable::structMembersFor(const std::string& name, std::vector<Id>& outTy
 // offsets, and no Block decoration. Vulkan requires a struct nested inside a
 // Block to be laid out, and rejects a Block-decorated struct inside an array, so
 // this is a third form between the value struct and the buffer's block.
-Id TypeTable::arrayElementStruct(const std::string& name) {
-	const auto cached = _elementStructs.find(name);
-	if (cached != _elementStructs.end()) {
+Id TypeTable::arrayElementStruct(const std::string& name, bool allBytes) {
+	std::map<std::string, Id>& forms = allBytes ? _allBytesStructs : _elementStructs;
+	const auto cached = forms.find(name);
+	if (cached != forms.end()) {
 		return cached->second;
 	}
 
@@ -299,14 +365,14 @@ Id TypeTable::arrayElementStruct(const std::string& name) {
 		return InvalidId;
 	}
 
-	const Id id = _builder.emitDecl(spirv::OpTypeStruct, storageTypesFor(name, fieldTypes));
+	const Id id = _builder.emitDecl(spirv::OpTypeStruct, storageTypesFor(name, allBytes, fieldTypes));
 	for (size_t i = 0; i < fieldTypes.size(); ++i) {
 		_builder.emit(spirv::OpMemberDecorate, { id, static_cast<uint32_t>(i),
 			static_cast<uint32_t>(spirv::Decoration::Offset), offsets[i] });
 		decorateMatrixMember(id, static_cast<uint32_t>(i), fieldTypes[i]);
 	}
 
-	_elementStructs.emplace(name, id);
+	forms.emplace(name, id);
 	_structSizes.emplace(id, size);
 	return id;
 }
@@ -378,7 +444,7 @@ Id TypeTable::namedStruct(const std::string& name) {
 		return InvalidId;
 	}
 
-	const Id id = _builder.emitDecl(spirv::OpTypeStruct, storageTypesFor(name, fieldTypes));
+	const Id id = _builder.emitDecl(spirv::OpTypeStruct, storageTypesFor(name, false, fieldTypes));
 
 	// A struct reached through a buffer binding is an interface block, so it
 	// needs Block and per-member Offset. std140 rules apply, which for the
