@@ -91,6 +91,24 @@ FoldedConstant Emitter::foldInitializer(const Type& type, const Expression& init
 		throw CompileError("a file-scope pointer constant is not lowered yet");
 	}
 
+	// An array member of a struct constant: its elements in order, the ones the list leaves out zero.
+	if (type.arrayLength) {
+		Type element = type;
+		element.dropOuterDimension();
+		if (initializer.elements.size() > *type.arrayLength) {
+			throw CompileError("excess elements in array initializer");
+		}
+		FoldedConstant array;
+		array.isComposite = true;
+		array.type = arrayTypeOf(type);
+		for (uint32_t i = 0; i < *type.arrayLength; ++i) {
+			array.parts.push_back(i < initializer.elements.size()
+				? emitConstant(foldInitializer(element, *initializer.elements[i].value, true))
+				: _types.zero(element.arrayLength ? arrayTypeOf(element) : declaredTypeOf(element)));
+		}
+		return array;
+	}
+
 	if (type.isScalar() && type.namedType.empty() && !type.arrayLength) {
 		if (initializer.elements.size() > 1) {
 			throw CompileError("a " + std::string(scalarKindName(type.scalar))

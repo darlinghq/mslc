@@ -203,6 +203,18 @@ namespace {
 		return std::malloc(size);
 	}
 
+	// A struct declared in a block is kept under "<local N>::Name"; a diagnostic names it as the source does.
+	std::string asWritten(std::string message) {
+		for (size_t at = 0; (at = message.find("<local ", at)) != std::string::npos;) {
+			const size_t end = message.find(">::", at);
+			if (end == std::string::npos) {
+				break;
+			}
+			message.erase(at, end + 3 - at);
+		}
+		return message;
+	}
+
 	int libraryError(const char* text, int status, char** outError) noexcept {
 		if (outError) {
 			const size_t size = std::strlen(text) + 1;
@@ -246,7 +258,7 @@ int mslc_compile_library(const char* source, size_t sourceLength, const MslcOpti
 		if (outSpirvSize) *outSpirvSize = module.size();
 		return 0;
 	} catch (const mslc::CompileError& error) {
-		return libraryError(error.what(), 1, outError);
+		return libraryError(asWritten(error.what()).c_str(), 1, outError);
 	} catch (const std::exception& error) {
 		return libraryError(error.what(), 2, outError);
 	} catch (...) {
@@ -337,7 +349,7 @@ int mslc_translate(const char* source, size_t sourceLength, const MslcOptions* o
 		return 0;
 	} catch (const mslc::CompileError& error) {
 		if (outError) {
-			*outError = duplicate(error.what());
+			*outError = duplicate(asWritten(error.what()).c_str());
 		}
 		return 1;
 	} catch (const std::exception& error) {

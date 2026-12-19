@@ -499,7 +499,11 @@ std::optional<Type> Emitter::sizeofExpressionType(const Expression& expression) 
 		case ExpressionKind::FloatLiteral: return scalarOf(expression.floatIsHalf ? ScalarKind::Half : ScalarKind::Float);
 		case ExpressionKind::BoolLiteral: return scalarOf(ScalarKind::Bool);
 		case ExpressionKind::Sizeof: return scalarOf(ScalarKind::ULong);
-		case ExpressionKind::Construct: return expression.constructType;
+		case ExpressionKind::Construct:
+			if (expression.constructType && expression.constructType->arrayLength && !expression.constructType->isStdArray) {
+				throw CompileError("a cast to the array type " + typeName(*expression.constructType) + " is not allowed");
+			}
+			return expression.constructType;
 		case ExpressionKind::InitList:
 			if (expression.namesConcreteStruct && expression.constructType) {
 				return expression.constructType;

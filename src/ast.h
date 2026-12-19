@@ -678,6 +678,8 @@ struct StructDecl {
 	// The fields are flat: an anonymous union's members are the struct's own, laid out over one another (StructField).
 	std::vector<StructField> fields;
 	uint32_t unionCount = 0;
+	// Declared with the union keyword: every field is a member of its one union.
+	bool isUnion = false;
 	// alignas on the struct itself; 0 when none.
 	uint32_t alignment = 0;
 	// The class template this is an instance of and the arguments it was made with; empty for a plain

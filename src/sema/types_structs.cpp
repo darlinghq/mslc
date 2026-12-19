@@ -250,7 +250,10 @@ bool TypeTable::structMembersFor(const std::string& name, std::vector<Id>& outTy
 
 		const uint32_t components = field.type.vectorWidth > 1 ? field.type.vectorWidth : 1;
 		// A struct member is the struct's value form here; storageTypesFor gives its laid-out form.
-		Id valueType = nested ? valueStruct(field.type.namedType)
+		// A union has no value form: a field of one is its laid-out form from the start.
+		const StructDecl* inner = nested ? _unit.findStruct(field.type.namedType) : nullptr;
+		Id valueType = inner && hasUnion(*inner) ? arrayElementStruct(field.type.namedType)
+			: nested ? valueStruct(field.type.namedType)
 			: field.type.isMatrix()
 			? matrix(field.type.scalar, field.type.matrixColumns, field.type.vectorWidth)
 			: components > 1
@@ -311,6 +314,13 @@ Id TypeTable::arrayElementStruct(const std::string& name) {
 	return id;
 }
 
+bool TypeTable::hasUnion(const StructDecl& decl) const {
+	return decl.unionCount != 0 || std::any_of(decl.fields.begin(), decl.fields.end(), [&](const StructField& field) {
+		const StructDecl* inner = field.type.namedType.empty() ? nullptr : _unit.findStruct(field.type.namedType);
+		return inner && hasUnion(*inner);
+	});
+}
+
 Id TypeTable::valueStruct(const std::string& name) {
 	const auto cached = _valueStructs.find(name);
 	if (cached != _valueStructs.end()) {
@@ -325,9 +335,10 @@ Id TypeTable::valueStruct(const std::string& name) {
 	}
 	requireNoResourceMembers(*decl);
 	if (decl->unionCount != 0) {
-		throw CompileError("struct \"" + name + "\" has an anonymous union, so it has no value form: it is lowered only where it is read and "
-			"written in a buffer, member by member, and a copy, a local, an argument, a return or a member of another "
-			"struct (or an array of it) is not");
+		throw CompileError((decl->isUnion ? "union \"" + name + "\"" : "struct \"" + name + "\" has an anonymous union, so it")
+			+ " has no value form: it is lowered only where it is read and "
+			"written in a buffer, member by member (also as a field of a struct there), and a copy, a local, an argument "
+			"or a return is not");
 	}
 	_valueStructs.emplace(name, InvalidId);
 	std::vector<Id> fieldTypes;

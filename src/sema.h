@@ -221,6 +221,8 @@ public:
 	// offsets, and no Block decoration, since Vulkan requires a struct nested in
 	// a Block to be laid out and rejects a Block-decorated one inside an array.
 	spirv::Id arrayElementStruct(const std::string& name);
+	// A struct with a union, or with a field that has one: it exists laid out in a buffer only, with no value form.
+	bool hasUnion(const StructDecl& decl) const;
 
 	// The Block-decorated struct that wraps a buffer's elements, as
 	// { T runtime_array[] }. It has to be a struct rather than a bare T because

@@ -452,7 +452,12 @@ Id Emitter::emitMember(const Expression& expression) {
 
 	// A member of a value a helper returned has no address; the call is made and
 	// the field taken from the struct it produced.
-	if (isStructValue(*expression.left)) {
+	// So has a member of a member of a file-scope constant, "g.inner.x": the constant is a value.
+	const Expression* root = expression.left.get();
+	while (root->kind == ExpressionKind::Member) {
+		root = root->left.get();
+	}
+	if (isStructValue(*expression.left) || (root != expression.left.get() && constantFor(root))) {
 		const StructDecl* decl = structOf(*expression.left);
 		std::string declName;
 		const size_t field = fieldIndexOf(*decl, expression.memberName, declName);

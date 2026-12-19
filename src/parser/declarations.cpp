@@ -376,6 +376,7 @@ void Parser::parseGlobalDeclaration(std::optional<uint32_t> leadingAlignment, ui
 
 	Type base;
 	declaration.type = parseType(true, false, &base);
+	rejectBracketsBeforeName(declaration.type);
 	leadingAligned = std::max(leadingAligned, parseGnuAlignedList());
 
 	// A sampler is the one resource lowered at file scope, as an embedded sampler.
@@ -458,7 +459,7 @@ void Parser::recordGlobalAlignment(const VariableDeclaration& declaration) {
 VariableDeclaration Parser::parseGlobalDeclarator(VariableDeclaration declaration) {
 	bool deduceLength = false;
 	if (at(TokenKind::LBracket) && lookahead().kind != TokenKind::LBracket) {
-		if (declaration.type.isPointer || declaration.type.arrayLength) {
+		if (declaration.type.isPointer || declaration.type.isStdArray) {
 			throw CompileError("an array of pointers is not lowered yet");
 		}
 		deduceLength = parseArrayDimensions(declaration.type);
@@ -572,7 +573,8 @@ void Parser::parseTypedef() {
 	// "typedef float __attribute__((aligned(16))) f16;": before the type, after it, or after the name.
 	uint32_t aligned = parseGnuAlignedList();
 
-	if (matchIdentifier("struct")) {
+	if (atTagKeyword()) {
+		const bool isUnion = advance().text == "union";
 		const StructHead head = parseStructHeadAlignment();
 		std::string tag;
 		if (kind() == TokenKind::Identifier) {
@@ -589,6 +591,10 @@ void Parser::parseTypedef() {
 		if (at(TokenKind::LBrace)) {
 			StructDecl decl;
 			decl.name = tag;
+			decl.isUnion = isUnion;
+			if (!tag.empty()) {
+				noteTagKind(tag, isUnion);
+			}
 			decl.alignment = head.requested.value_or(0);
 			const uint32_t inherited = tag.empty() ? head.aligned : noteTagDeclaration(tag, head.requested, head.aligned, true);
 			parseStructBody(decl, inherited);
@@ -600,9 +606,12 @@ void Parser::parseTypedef() {
 		} else if (head.requested || head.aligned) {
 			throw CompileError("alignas on a typedef of the struct \"" + tag + "\" without a body; an attribute list "
 				"cannot appear there, so write it on the definition");
+		} else if (_enumTypes.count(tag) || (_unit.findStruct(tag) && _unit.findStruct(tag)->isUnion != isUnion)) {
+			throw CompileError("use of \"" + tag + "\" with tag type that does not match previous declaration");
 		} else if (!tag.empty() && !_unit.findStruct(tag) && lookahead().kind == TokenKind::Semicolon
 			&& current().kind == TokenKind::Identifier) {
 			// "typedef struct Tag Name;" before Tag is defined: both names stay incomplete, so a use is rejected as an unknown type.
+			noteTagKind(declaredTag, isUnion);
 			declareForwardStruct(declaredTag);
 			_pendingTypedefs[qualify(std::string(advance().text))] = declaredTag;
 			advance();
@@ -636,9 +645,6 @@ void Parser::parseTypedef() {
 		if (target.isPointer) {
 			throw CompileError("a typedef of a pointer type is not supported");
 		}
-		if (target.arrayLength && !target.isStdArray) {
-			throw CompileError("a typedef of an array type is not supported");
-		}
 		if (target.addressSpace != AddressSpace::None) {
 			throw CompileError("a typedef of a type with an address space is not supported");
 		}
@@ -658,7 +664,16 @@ void Parser::parseTypedef() {
 		throw CompileError("expected a typedef name, found " + std::string(tokenKindName(kind())));
 	}
 
-	const std::string name = qualify(std::string(advance().text));
+	if (lookahead().kind == TokenKind::LBracket && isEnum && !enumTag.empty()) {
+		// "typedef enum E {...} EA[2];" is the typedef of an array of E.
+		resolveTypeName(enumTag, target);
+		isEnum = false;
+	}
+	if ((isEnum || anonymousStruct) && lookahead().kind == TokenKind::LBracket) {
+		throw CompileError("a typedef of an array of an unnamed enum or struct is not supported (\""
+			+ std::string(current().text) + "\")");
+	}
+	const std::string name = qualify(parseTypedefDeclarator(target));
 	aligned = std::max(aligned, parseGnuAlignedList());
 	if (aligned) {
 		if (definedStruct) {
@@ -669,9 +684,6 @@ void Parser::parseTypedef() {
 		target.aligned = aligned;
 	}
 
-	if (at(TokenKind::LBracket)) {
-		throw CompileError("a typedef of an array type is not supported (\"" + name + "\")");
-	}
 	if (at(TokenKind::Comma)) {
 		throw CompileError("a typedef that declares several names is not supported; split \"" + name
 			+ "\" and the names after it into separate typedefs");
@@ -735,6 +747,27 @@ void Parser::resolvePendingTypedefs(const std::string& tag) {
 		registerTypedef(waiting->first, target);
 		waiting = _pendingTypedefs.erase(waiting);
 	}
+}
+
+// "float[2] a": the type just read ends in written brackets, which C++ puts after the declared name. An array alias
+// ends in its name.
+void Parser::rejectBracketsBeforeName(const Type& type) const {
+	if (type.arrayLength && !type.isStdArray && _tokens[_position - 1].kind == TokenKind::RBracket) {
+		throw CompileError("brackets are not allowed here; write the array length after the name, as float v[N]");
+	}
+}
+
+// The name a typedef declares, and the array lengths after it, which join the target: "typedef float V[2];".
+std::string Parser::parseTypedefDeclarator(Type& target) {
+	rejectBracketsBeforeName(target);
+	if (kind() != TokenKind::Identifier) {
+		throw CompileError("expected a typedef name, found " + std::string(tokenKindName(kind())));
+	}
+	const std::string name(advance().text);
+	if (parseArrayDimensions(target)) {
+		throw CompileError("the typedef \"" + name + "\" of an array without a length is not supported");
+	}
+	return name;
 }
 
 // The name is a typedef of target. A typedef under the name of the struct it names is the same

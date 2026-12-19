@@ -1995,7 +1995,9 @@ Several specifiers combine by taking the largest. An `alignas` below the natural
 `unused`, `used`, `deprecated`, `visibility`, `noreturn` and `const` are dropped, each with only the arguments Apple
 takes for it, and every other attribute name is refused. Values follow Apple: 2^28 is honoured, 2^29 to 2^32 are accepted and ignored,
 anything above 2^32 or not a power of two is refused. Layouts were compared against Apple's GPU in
-`tests/diffcheck/kernel/alignas_layout.metal`.
+`tests/diffcheck/kernel/alignas_layout.metal`; array typedefs, named unions, block structs and compound literals in
+`typedef_array_layout.metal`, `union_named_layout.metal`, `union_field_layout.metal`, `local_struct.metal` and
+`compound_literal.metal` there.
 
 `aligned` is also read (#502), with Apple's values in the probes `alignas_gnu_*` and its layouts compared against
 Apple's GPU in `tests/diffcheck/kernel/alignas_gnu_layout.metal`:
@@ -2033,8 +2035,8 @@ mslc is stricter than Apple, each with a loud error:
 - `aligned` where mslc does not read it: on a parameter, between an address space and the type
   (`constant __attribute__((aligned(16))) float g`), ahead of `typedef`, in a `using` alias, on a typedef in a function
   body, on an enum without enumerators, on the name of a typedef that defines a struct, and ahead of the `union`
-  keyword of an anonymous union. Apple accepts each. An anonymous struct outside a union, a union with a declarator
-  and a local struct are not lowered at all, with or without it.
+  keyword of an anonymous union. Apple accepts each. An anonymous struct outside a union and a union with a declarator
+  are not lowered at all, with or without it.
 - `alignof` of an enumerator of an aligned enum is its integer type's, 4 (Apple: the enum's), and so is `alignof` of
   an `auto` variable initialised from a value of an aligned typedef (Apple: the typedef's).
 - Every GNU attribute but `aligned` and the six dropped names is refused, wherever a list is read. That includes a
@@ -2063,11 +2065,6 @@ mslc is stricter than Apple, each with a loud error:
   - a cast other than of a `sizeof` (`alignas(int(1u << 31))`, `alignas(short(-32768))`, `int(X)` of an enumerator);
   - `sizeof` of an expression (`sizeof(1u << 31)`), an enumerator that needs 64 bits (`enum E { X = 1L << 40 }`,
     or INT_MIN beside one past INT_MAX), and a shift as a template argument without parentheses (`T<1 << 31>`).
-- `aligned` on a variable, a local, a typedef or an enum (`typedef float __attribute__((aligned(16))) f16;`,
-  `enum __attribute__((aligned(16))) E`) and on an anonymous union or struct, on a class template's closing
-  `} __attribute__((aligned(16)));`; Apple accepts all of them.
-- A class template whose `alignas` depends on a parameter: two declarations of it are not compared with each other
-  (a constant one is). Explicit and partial specializations of a forward-declared template are not tracked.
 - `sizeof`/`alignof` of a call to a function template is typed for one template with no function beside it, whose
   parameters are concrete or exactly a type parameter by value. Refused with "not lowered" where Apple accepts:
   several templates of the name or a function beside it, a reference, pointer, `vec<T, N>` or class template instance
@@ -2083,9 +2080,29 @@ mslc is stricter than Apple, each with a loud error:
   {...};` is accepted, and Apple refuses it ("different alignment requirement (4 vs 16)"). An over-accept.
 - A pointer to a specialization that is declared and not yet defined (`template <> struct P<float>;
   float f(device P<float> *p);`): refused as "declared and not defined"; Apple accepts it.
-- A local `struct F;` (Apple makes it a new incomplete type), a local struct definition, and the compound literal
-  `(struct F){...}`.
-- `typedef A B[2];` and any other typedef of an array (`typedef float V[2];`): mslc refuses array typedefs outright.
+- A struct defined in the body of a function template (an instance of one declares no struct), a struct defined
+  inside a struct body (`struct S { struct I { float a; } in; };`), `const struct L {...} l;`, a variable and a struct
+  of one name in one block, a block's struct as an explicit argument of a function template (`sz<L>()`; as a class
+  template's argument it works), `alignas` on a block's `struct F;`, a local `enum` and a local
+  `typedef struct {...} L;`, and a default member initialiser (`struct L { int a = 1; };`, refused at file scope
+  too). A struct or union defined in a block is otherwise lowered (#504), with its alignas,
+  member functions, declarators after the brace and the block's scope; a block's `struct F;` is a new incomplete
+  type, as in Apple.
+- Array typedefs (#504 lowers `typedef float V[2];`, an array of one, a field and a parameter of one): a pointer or a
+  reference to one (`device V *p`, `threadgroup V *p`, `constant V &c`, `thread V &r`), one without a length
+  (`typedef float V[];`), one of an unnamed struct or enum (`typedef struct {...} B[2];`), a typedef that declares
+  several names, a block's typedef that hides a file-scope name (any typedef, as before #504), an array
+  typedef as a template argument, a row of a two-dimensional array passed to a `V` parameter (`f(u[1])`), and a
+  member of one initialised in a constructor's list (`S() : v{1, 2} {}`).
+- Compound literals (#504 lowers `(T){...}` of a struct, scalar, vector, enum and array, also as a sizeof or alignof
+  operand): `(float[]){...}` without a length, one of a pointer, one of a struct with constructors, an array one
+  passed to a pointer parameter, and brace elision into an array member (`(S){3, 4}` for `struct S { int a[2]; }`).
+- A file-scope struct constant with an array member is folded (#504) and read as a whole; an element of that member
+  (`g.a[1]`, `g.a[i]`, `g.m[1].y`) is not lowered ("g is not a parameter or local"). Copy the constant to a local
+  first. An empty `{}` for a vector or matrix member of a struct constant is refused ("a float4 constant takes 4
+  values, found 0"), as before #504; Apple zeroes it.
+- An unnamed array parameter (`float f(float[2]);`) is refused with "brackets are not allowed here", though it is
+  valid; a helper takes no unnamed array either way.
 - An array length written with `sizeof` or `alignof` of an expression waits for lowering only on a local: refused on
   a `constexpr` or `threadgroup` array, on an array whose first length is deduced (`float a[][sizeof(c)] = {...}`), in
   `array<T, sizeof(e)>` and in a template argument; Apple accepts them. (An array declared in a for-initialiser is
@@ -2112,12 +2129,21 @@ mslc is stricter than Apple, each with a loud error:
   float b[n[3]];` (an element of a const array as a length), a scoped enumerator passed to a `float` parameter of a
   plain function (`plain(K::ka)`), and a reference with no address space (`const auto &r = pk;`, `const float &r = x;`;
   Apple: "reference type must have explicit address space qualifier").
-- `using B = struct Fwd;` (a `struct` keyword in an alias).
 - Template forward declarations in odd orders: a constant `alignas(16)` forward, then a dependent `alignas(N)` forward,
   then a plain definition is refused (Apple accepts); a plain definition followed by a dependent-`alignas` forward is
   accepted (Apple refuses it with "'alignas' must be specified on definition").
-- `struct F *p` as a local or parameter without an address space is accepted; Apple refuses it.
-- A named `union U u;` local: mslc has no named unions at all.
+- A union value: a named union (#504) is lowered where an anonymous one is, through a buffer pointer, member by
+  member, also as a field (or an array field) of a struct in a buffer, at any depth. A local `union U u;`, a local of a struct
+  that has a union field, a copy of just the union field or of a sub-struct that contains one
+  (`out[i].many[0] = in[i].many[1];`; the whole top-level element copies), an argument and a return value are refused. Two things
+  stand in the way of a value form. A union is stored as bytes and a member is reached by casting the buffer
+  pointer; a `Function` variable has no pointer cast, so every read and write of a member would be bit casts of
+  bytes, and the emitter's stores, compound assignments, swizzle writes and reference arguments all work through a
+  typed address. And a value struct's SPIR-V member index is the field's index in the declaration, where a union's
+  members share one slot, so each place that indexes a value struct by field would need the storage layout's map.
+  A union member that is a struct or an array is refused where it is used (`union U { int a[2]; int b; };` alone
+  compiles, with Apple's size); a union inside a union and a field declared with a union definition
+  (`union U {...} u;`) are refused where they are written.
 - A range-based `for` over anything but an array whose length its declaration gives (a local, a constant, a member or
   an element of one, with any indexes): Apple also takes a braced list, any other array expression (`(n++, arr)`),
   and in a member function a member named without its object. One whose variable has the name of the array its
@@ -2141,15 +2167,9 @@ mslc is stricter than Apple, each with a loud error:
   `T a, *p;`, and a member template's own parameter (`template <typename U> float h(U *p)` inside a class template).
   After any other name a `*` cannot be told from a product without reading the body, which needs the parameters
   bound. An over-accept.
-- Any other `__attribute__` on a struct or field (Apple accepts an unknown one with a warning).
-- A named `union U u;` local: mslc has no named unions at all. Nor a `class` at file scope
-  (`class C { public: float a; };`), an `enum` declared inside a function, or a class template as a member of a
-  struct (`struct F; struct S { template <typename T> struct F {...}; };`): each is refused by name, and Apple
-  accepts all three.
-- Declarations in conditions (`if`/`while`/`switch (T x = e)`, C++17 `if (init; cond)`) and range-for
-  (`for (alignas(16) float a : arr)`), with or without `alignas`.
-- A parenthesised declarator (`float(a)`) outside a local or a for initialiser (a struct field, file scope), and
-  `float(a) + 1;` as an expression statement (Apple accepts it with an unused-value warning).
+- A `class` at file scope (`class C { public: float a; };`), an `enum` declared inside a function, or a class template
+  as a member of a struct (`struct F; struct S { template <typename T> struct F {...}; };`): each is refused by name,
+  and Apple accepts all three.
 
 Two differences on references predate this work: `float &r = x;` in a function is accepted without the address space
 Apple requires (also as the variable of a range-based `for`), and `alignas(8)` on a reference to a 16-aligned struct
@@ -2158,10 +2178,18 @@ is refused where Apple accepts it and gives `alignof` 8.
 `alignas` or `aligned` on a logical SPIR-V `Function` or `Workgroup` variable emits no alignment decoration, since
 logical addressing has none. It changes `alignof` and `sizeof` and the diagnostics only.
 
+Apple's pipeline compile is interrupted (`XPC_ERROR_CONNECTION_INTERRUPTED` from `newComputePipelineState`) for a
+struct that has a `uchar3` member in an anonymous union beside an `alignas` union and an `alignas(32)` union field, so
+that layout could not be compared.
+
 Apple's own compiler crashes (exit 139) when a kernel uses a struct whose forward declaration had an ignored
 `alignas` (`struct alignas(1 << 30) Fwd; struct alignas(8) Fwd {...};`); the probe for that case has no kernel use.
 It also crashes on a class template declared with `alignas(16)` and again with `alignas(0)` or an ignored value, so
 those orders have no Apple answer; mslc applies the rules for a struct to them.
+
+A block-scope struct that was forward-declared and used through a pointer before its definition (`struct F; device F *p = (device F *)o; struct F { ... };`) is refused with `undeclared type "F"`, although F is declared. The refusal is loud and the fix is to define F before the pointer is used; the message is misleading, not the lowering.
+
+In a block, a struct named like an earlier typedef of the same block (`typedef float S; struct S { int a; };`) is refused with the file-scope text "redefinition of S: declared as typedef and again as struct".
 
 ## A sample offset that is computed
 

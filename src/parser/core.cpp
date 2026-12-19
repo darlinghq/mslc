@@ -316,14 +316,15 @@ void Parser::parseDeclaration() {
 		return;
 	}
 
-	const size_t headLength = atKeyword("struct") ? alignasTokensAhead(1) : 0;
-	if (atKeyword("struct") && lookahead(1 + headLength).kind == TokenKind::Identifier
+	const size_t headLength = atTagKeyword() ? alignasTokensAhead(1) : 0;
+	if (atTagKeyword() && lookahead(1 + headLength).kind == TokenKind::Identifier
 		&& lookahead(2 + headLength).kind == TokenKind::Semicolon) {
 		// "struct Name;" declares a tag without defining it; a use of the type before a definition is not a type.
 		// An alignas or aligned on it has to be repeated on the definition (noteTagDeclaration).
-		advance();
+		const bool isUnion = advance().text == "union";
 		const StructHead head = parseStructHeadAlignment();
 		const std::string tag = qualify(std::string(advance().text));
+		noteTagKind(tag, isUnion);
 		noteTagDeclaration(tag, head.requested, head.aligned, false);
 		declareForwardStruct(tag);
 		advance();
@@ -331,8 +332,8 @@ void Parser::parseDeclaration() {
 	}
 
 	// "struct F f() {...}" and "struct F *p" name a struct that exists as the type of a declaration.
-	if (!atElaboratedStructLocal() && matchIdentifier("struct")) {
-		StructDecl decl = parseStructDeclaration();
+	if (!atElaboratedStructLocal() && atTagKeyword()) {
+		StructDecl decl = parseStructDeclaration(advance().text == "union");
 		declareName(decl.name, "struct");
 		_unit.structs.push_back(std::move(decl));
 		finishStructFunctions(_unit.structs.back());

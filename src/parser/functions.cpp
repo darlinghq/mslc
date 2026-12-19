@@ -78,6 +78,7 @@ Parameter Parser::parseParameter(const std::string& helperName, bool allowUnname
 	const bool helper = !helperName.empty();
 
 	param.type = parseType(true);
+	rejectBracketsBeforeName(param.type);
 
 	if (param.type.isStatic || param.type.isConstexpr) {
 		throw CompileError(std::string("a parameter cannot be ") + (param.type.isStatic ? "static" : "constexpr"));
@@ -136,8 +137,10 @@ Parameter Parser::parseParameter(const std::string& helperName, bool allowUnname
 			throw CompileError(what + "is a pointer to or an array of array<T, N>, which is not lowered");
 		}
 		// "float p[3]", "float p[]" and "float m[3][3]" decay to a thread pointer to the
-		// first element; the first length is dropped and the lengths inside it stay.
-		if (at(TokenKind::LBracket) && lookahead().kind != TokenKind::LBracket) {
+		// first element; the first length is dropped and the lengths inside it stay. So does "V p" with
+		// "typedef float V[3];".
+		const bool aliasArray = param.type.arrayLength && !param.type.isStdArray && !param.type.isPointer && !param.isReference;
+		if (aliasArray || (at(TokenKind::LBracket) && lookahead().kind != TokenKind::LBracket)) {
 			if (param.type.isPointer || param.isReference || param.type.resource != ResourceKind::None
 				|| param.type.isAtomic) {
 				throw CompileError(what + "is an array of pointers, references, atomics or resources, "

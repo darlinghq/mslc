@@ -370,6 +370,9 @@ ExpressionPtr Parser::parsePrimary() {
 			throw CompileError("a statement expression \"({ ... })\" is lowered only as a statement of its own, "
 				"\"({ ... });\"; one in an expression is not lowered");
 		}
+		if (atCompoundLiteral()) {
+			return parseCompoundLiteral();
+		}
 		advance();
 		const RestoreFlag freshExpression(_noGreater, false);
 		auto expression = parseExpression();

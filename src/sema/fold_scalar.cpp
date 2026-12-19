@@ -68,7 +68,8 @@ void Emitter::foldStructInitializer(FoldedConstant& folded, const StructDecl& de
 
 	for (size_t i = 0; i < decl.fields.size(); ++i) {
 		if (i >= initializer.elements.size()) {
-			folded.parts.push_back(_types.zero(declaredTypeOf(decl.fields[i].type)));
+			const Type& omitted = decl.fields[i].type;
+			folded.parts.push_back(_types.zero(omitted.arrayLength ? arrayTypeOf(omitted) : declaredTypeOf(omitted)));
 			continue;
 		}
 
