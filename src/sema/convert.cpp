@@ -237,9 +237,10 @@ Id Emitter::boolToStorage(Id value) {
 
 Id Emitter::loadFromBuffer(Id pointer, Id pointeeType) {
 	const auto bytes = _byteAddresses.find(pointer);
+	const Id alignedType = bytes == _byteAddresses.end() ? pointeeType : bytes->second;
 	const Id loadedType = bytes == _byteAddresses.end()
 		? pointeeType : _types.pointeeOf(_builder.typeOf(pointer));
-	std::vector<uint32_t> operands = alignedOperands(pointer, pointeeType);
+	std::vector<uint32_t> operands = alignedOperands(pointer, alignedType);
 	operands.insert(operands.begin(), pointer);
 	const Id loaded = _builder.emitTyped(spirv::OpLoad, loadedType, operands);
 	return bytes == _byteAddresses.end() ? loaded

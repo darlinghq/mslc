@@ -217,10 +217,10 @@ void Emitter::emitHelper(const HelperFunction& helper) {
 			bound.id = values[i];
 			bound.isPointer = true;
 			bound.pointeeType = deviceReferentType(parameter.type);
-			// The place of a bool holds its byte, and loads and stores through it convert.
+			// The place of a bool or bfloat holds its storage form, and loads and stores through it convert.
 			Type pointer = parameter.type;
 			pointer.isPointer = true;
-			if (const Id element = bufferParamTypes(pointer).first; _types.isBool(element)) {
+			if (const Id element = bufferParamTypes(pointer).first; _types.hasStorageForm(element)) {
 				_byteAddresses[values[i]] = element;
 			}
 			// Loads and stores through a packed place carry its own alignment.

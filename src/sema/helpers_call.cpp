@@ -1069,8 +1069,8 @@ Id Emitter::deviceReferentType(const Type& type) {
 	Type pointer = type;
 	pointer.isPointer = true;
 	const Id element = bufferParamTypes(pointer).first;
-	// A bool in memory is its stored byte; an OpTypeBool has no layout there.
-	return _types.isBool(element) ? _types.boolStorage(element) : element;
+	// A bool or bfloat in memory is its stored representation; neither value type has a buffer layout.
+	return _types.hasStorageForm(element) ? _types.boolStorage(element) : element;
 }
 
 // The address a "device T &" parameter takes: the argument has to be a place in device memory of exactly T.
@@ -1135,7 +1135,7 @@ Id Emitter::deviceReferenceArgument(const Expression& argument, const Parameter&
 		throw CompileError(what + " is not the type of parameter \"" + parameter.name + "\", "
 			+ typeName(parameter.type) + "; a conversion would make a temporary");
 	}
-	if (_types.isAllBytesStruct(referred)
+	if (_types.isAllBytesStruct(referred) || _unalignedBools.count(address) > 0
 		|| (_byteAddresses.count(address) > 0 && !_types.hasStorageForm(referred))) {
 		throw CompileError(what + " is a packed or unaligned member; passing it as a device reference "
 			"is not lowered yet");
