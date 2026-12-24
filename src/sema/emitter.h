@@ -1247,6 +1247,8 @@ uint32_t descriptorSet() const {
 	Id emitMatrixCall(const Expression& expression, const std::string& name);
 	void emitBarrierCall(const Expression& expression);
 	void emitFenceCall(const Expression& expression);
+	// Converts the arguments of a math builtin that takes a bfloat to float, or refuses the call.
+	void promoteBFloatArguments(const MathBuiltin& builtin, std::vector<Id>& values);
 	// floatVariant: the qualified name of a metal::fast or metal::precise call, whose arguments are
 	// converted to float (see floatVariantResult).
 	Id emitMathBuiltin(const MathBuiltin& builtin, const std::vector<ExpressionPtr>& arguments,

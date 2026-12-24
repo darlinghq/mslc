@@ -85,7 +85,6 @@ Apple accepts and mslc refuses, each with a diagnostic (probes `simdgroup_matrix
 - `m.thread_elements()`. On Apple it is the `vec<T, 64>` one thread holds, of which a 32-thread simdgroup fills
   components 0 and 1 per thread, in a device order (thread 0 has elements 0 and 1, thread 1 has 2 and 3, thread 2
   has 8 and 9, thread 8 has 4 and 5). There is no such view when every thread holds the whole matrix.
-- `simdgroup_bfloat8x8` and `simdgroup_matrix<bfloat, 8, 8>`: mslc has no bfloat matrix.
 - `simdgroup_matrix<T, 8, 8>` with T or a size that is not written out (`typedef float real;`, a template
   parameter, a named constant): the template-id is resolved from its tokens.
 - `simdgroup_load` and `simdgroup_store` take a threadgroup local array or a `[[threadgroup(n)]]` argument, whole or
@@ -3118,28 +3117,33 @@ component, and a float or half does not splat into a `bfloatN`. Measured with Ap
 and the half splat are refused by 2.24 and were not measured, nor were `bfloat3(float3)` and `(bfloat3)f`.
 
 The relational functions (MSL 6.5: `isfinite`, `isinf`, `isnan`, `isnormal`, `isordered`, `isunordered`, `signbit`
-and `select`) take a bfloat or bfloatN. The specification lists no bfloat for the common and math functions (6.3 and
-6.6 say half or float). Measured with Apple's compiler (language version 3.1): `floor`, `sqrt`, `sign` and `exp` of a scalar
-`bfloat` give a float, and mslc lowers them so; `max`, `abs` and `clamp` of a scalar are ambiguous, and `max`, `abs`,
-`clamp`, `floor`, `sqrt`, `sign` and `exp` of a `bfloat4` have no matching function, both of which mslc refuses with
-its own message. The other math and common functions were not measured and are refused; convert with `float(x)` or
-`float3(x)`.
+and `select`) take a bfloat or bfloatN, and a float, half or integer beside a scalar bfloat. The specification lists no
+bfloat for the common and math functions (6.3 and 6.6 say half or float). Measured with Apple's compiler (macOS 27.3):
+a scalar `bfloat` converts to float for them, the `metal::fast` and `metal::precise` ones, `frexp`, `ilogb`, `ldexp`
+and `sincos` included, and the result is a float; a `bfloatN` has no matching function; the geometric functions have
+none for a scalar either. `abs`, `max`, `min`, `clamp`, `max3` and `median3` also have integer overloads: with no float
+argument the call is ambiguous on Apple and mslc refuses it. Apple picks the integer overload, giving an int, for
+`max(b, 1)` and `clamp(b, 0, 1)`; mslc refuses those too.
+
+`simdgroup_bfloat8x8` is lowered like the float and half matrices. A product with a bfloat result stores its float sum
+rounded toward zero, measured on an Apple M2.
+
+Device, constant and threadgroup pointer parameters and pointer locals to `bfloat` and `bfloatN` are lowered.
 
 Refused, each with a diagnostic:
 
-- bfloat matrices.
-- Every common, math, geometric, SIMD-group and quad-group function given a bfloat, `abs`, `min`, `clamp` and `dot`
-  among them, but for `floor`, `sqrt`, `sign` and `exp` of a scalar; a `metal::fast` or `metal::precise` call; and a relational call that mixes a bfloat with others.
+- bfloat matrices other than the SIMD-group one (the specification defines only `halfnxm` and `floatnxm`; Apple also
+  accepts `matrix<bfloat, C, R>`).
+- A math or common function of a `bfloatN`, the SIMD-group and quad-group functions of a bfloat, and `modf` with a
+  bfloat out parameter.
 - A bfloat function constant, `numeric_limits<bfloat>`, a template constant parameter of the type and `as_type` of a
   bfloat vector.
 - Not refused, though the call itself is: `sizeof` of such a call or constructor, as `sizeof(max(b, b))`,
   `sizeof(floor(b3))` or `sizeof(bfloat3(f))`.
 - A `bfloatN` with a float or half scalar in an operator or in `sizeof`, since neither converts to `bfloat`.
 - `float4x4 * bfloat`, and without a cast `int i = b`, `bool t = b` and `i += b`.
-- A pointer local or pointer cast with a bfloat pointee, a bfloat array in a struct in a buffer, a bfloat member of
-  an anonymous union, a bfloat in stage input or output, texture element types and atomics.
-
-A `device` or `constant` bfloat pointer parameter of a helper function is refused too.
+- A pointer cast with a bfloat pointee, a bfloat array in a struct in a buffer, a bfloat member of an anonymous union,
+  a bfloat in stage input or output, texture element types and atomics (Apple declares `atomic<bfloat>`).
 
 ## References to arrays as parameters (#570)
 

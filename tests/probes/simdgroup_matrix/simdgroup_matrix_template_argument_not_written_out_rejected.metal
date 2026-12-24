@@ -1,4 +1,4 @@
-// EXPECT: error is lowered only with T written float or half
+// EXPECT: error is lowered only with T written float, half or bfloat
 // Apple accepts a typedef for the element type; the template-id is resolved from its tokens here.
 #include <metal_stdlib>
 using namespace metal;

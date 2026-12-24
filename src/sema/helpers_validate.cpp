@@ -8,11 +8,6 @@ bool isRefusedBFloatConversion(ScalarKind from, ScalarKind to) {
 		|| (to == ScalarKind::BFloat && isFloatKind(from)));
 }
 
-// Measured with Apple's compiler: these four take the float overload; max, abs and clamp are ambiguous there.
-bool isBFloatToFloatBuiltin(const std::string& name) {
-	return name == "floor" || name == "sqrt" || name == "sign" || name == "exp";
-}
-
 // The type two constants meet in when one is floating point. An integer beside a bfloat converts to bfloat.
 ScalarKind commonFloatKind(ScalarKind left, ScalarKind right) {
 	const bool bfloat = left == ScalarKind::BFloat || right == ScalarKind::BFloat;
