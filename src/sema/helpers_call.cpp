@@ -1204,16 +1204,11 @@ Id Emitter::helperFunctionId(HelperFunction& helper) {
 				&& (parameter.type.addressSpace == AddressSpace::Device
 					|| parameter.type.addressSpace == AddressSpace::Constant)) {
 				// The parameter is a pointer to one element, so p[i] is a byte step
-				// from the argument's element 0 or n. A bool element is its stored bytes, as
+				// from the argument's element 0 or n. A bool or bfloat element is its stored form, as
 				// the argument's pointer is (pointerValueOf maps them back).
-				if (parameter.type.scalar == ScalarKind::BFloat && parameter.type.namedType.empty()) {
-					// The buffer holds ushorts, which a pointer to the value type cannot point at.
-					throw CompileError("a bfloat pointer parameter of a helper function (\"" + parameter.name
-						+ "\") is not lowered yet");
-				}
 				const Id element = bufferParamTypes(parameter.type).first;
 				helper.parameterTypes.push_back(_types.pointer(spirv::StorageClass::PhysicalStorageBuffer,
-					_types.isBool(element) ? _types.boolStorage(element) : element));
+					_types.hasStorageForm(element) ? _types.boolStorage(element) : element));
 			} else if (parameter.isDeviceReference()) {
 				helper.parameterTypes.push_back(_types.pointer(spirv::StorageClass::PhysicalStorageBuffer,
 					deviceReferentType(parameter.type)));
@@ -1907,7 +1902,7 @@ Id Emitter::pointerAddress(const Expression& pointer, const Binding& root, const
 // Address 0 as a pointer to the storage form of what a pointer of this type points at.
 Id Emitter::nullPointer(const Type& type) {
 	const Id pointee = bufferParamTypes(type).first;
-	const Id storage = _types.isBool(pointee) ? _types.boolStorage(pointee) : pointee;
+	const Id storage = _types.hasStorageForm(pointee) ? _types.boolStorage(pointee) : pointee;
 	return _builder.emitTyped(spirv::OpConvertUToPtr,
 		_types.pointer(spirv::StorageClass::PhysicalStorageBuffer, storage), { constantU64(0) });
 }
@@ -2161,11 +2156,14 @@ Id Emitter::pointerCastValue(const Expression& cast) {
 // local is a variable that holds one.
 Id Emitter::pointerValueOf(const Binding& binding) {
 	if (!binding.pointerVariable) {
-		// A pointer to bool addresses bytes, so what is read or written through it converts.
-		return _types.isBool(binding.pointeeType) ? boolAddress(binding.id, binding.pointeeType) : binding.id;
+		// A pointer to bool or bfloat addresses the stored form, so what is read or written through it converts.
+		return _types.hasStorageForm(binding.pointeeType) ? boolAddress(binding.id, binding.pointeeType) : binding.id;
 	}
-	return _builder.emitTyped(spirv::OpLoad,
-		_types.pointer(spirv::StorageClass::PhysicalStorageBuffer, binding.pointeeType), { binding.id });
+	const bool stored = _types.holdsBFloat(binding.pointeeType);
+	const Id loaded = _builder.emitTyped(spirv::OpLoad,
+		_types.pointer(spirv::StorageClass::PhysicalStorageBuffer,
+			stored ? _types.boolStorage(binding.pointeeType) : binding.pointeeType), { binding.id });
+	return stored ? boolAddress(loaded, binding.pointeeType) : loaded;
 }
 
 // What a refusal adds when the two types differ in packing alone.
@@ -3647,13 +3645,12 @@ void Emitter::declarePointerLocal(const VariableDeclaration& declaration, const 
 	if (type.storageScalar() == ScalarKind::Bool && type.namedType.empty()) {
 		throw CompileError("a bool pointer local (\"" + declaration.name + "\") is not lowered yet");
 	}
-	if (type.scalar == ScalarKind::BFloat && type.namedType.empty()) {
-		throw CompileError("a bfloat pointer local (\"" + declaration.name + "\") is not lowered yet");
-	}
 	const Id pointee = bufferParamTypes(type).first;
+	const Id stored = type.scalar == ScalarKind::BFloat && type.namedType.empty()
+		? _types.boolStorage(pointee) : pointee;
 	const Id variable = _builder.emitDeclTyped(spirv::OpVariable,
 		_types.pointer(spirv::StorageClass::Function,
-			_types.pointer(spirv::StorageClass::PhysicalStorageBuffer, pointee)),
+			_types.pointer(spirv::StorageClass::PhysicalStorageBuffer, stored)),
 		{ static_cast<uint32_t>(spirv::StorageClass::Function) });
 
 	Binding bound;
