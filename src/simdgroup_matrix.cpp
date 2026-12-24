@@ -1,6 +1,7 @@
 #include "simdgroup_matrix.h"
 
 #include <algorithm>
+#include <initializer_list>
 #include <iterator>
 #include <optional>
 #include <string>
@@ -63,6 +64,15 @@ __MSLC_SIMDGROUP_TYPE(float, simdgroup_float8x8, __make_filled_simdgroup_float8x
 #endif
 #if __MSLC_SIMDGROUP_HALF
 __MSLC_SIMDGROUP_TYPE(half, simdgroup_half8x8, __make_filled_simdgroup_half8x8)
+#endif
+#if __MSLC_SIMDGROUP_BFLOAT
+// QUIRK: a product stores its float sum in a bfloat matrix rounded toward zero, where a conversion
+// bfloat(f) rounds to nearest even. Not documented. Evidence: black-box, 64-element products on an
+// Apple M2, macOS 27.3. Test: tests/probes/simdgroup_matrix/simdgroup_matrix_bfloat_products.metal
+inline bfloat __mslc_simdgroup_bfloat(float sum) {
+	return isnan(sum) ? bfloat(sum) : as_type<bfloat>(ushort(as_type<uint>(sum) >> 16));
+}
+__MSLC_SIMDGROUP_TYPE(bfloat, simdgroup_bfloat8x8, __make_filled_simdgroup_bfloat8x8)
 #endif
 }
 )msl";
@@ -132,22 +142,75 @@ __MSLC_SIMDGROUP_OPERATORS(__H, __F)
 
 constexpr std::string_view kFloat = "simdgroup_float8x8";
 constexpr std::string_view kHalf = "simdgroup_half8x8";
+constexpr std::string_view kBFloat = "simdgroup_bfloat8x8";
 constexpr std::string_view kTemplate = "simdgroup_matrix";
 constexpr std::string_view kMakeFilled = "make_filled_simdgroup_matrix";
 constexpr std::string_view kFilledFloat = "__make_filled_simdgroup_float8x8";
 constexpr std::string_view kFilledHalf = "__make_filled_simdgroup_half8x8";
+constexpr std::string_view kFilledBFloat = "__make_filled_simdgroup_bfloat8x8";
+
+// The element types a source's matrices have.
+struct Uses {
+	bool floats = false;
+	bool halves = false;
+	bool bfloats = false;
+};
+
+// Apple takes a bfloat matrix in any operand or result of a product, beside float and half ones. Such a product
+// is accumulated in float and converted to d's type (bfloat: see __mslc_simdgroup_bfloat), and a * b has a's type, as for the others.
+std::string bfloatProducts(const Uses& uses) {
+	std::vector<std::pair<std::string_view, std::string>> types = { { kBFloat, "__mslc_simdgroup_bfloat" } };
+	if (uses.floats) {
+		types.emplace_back(kFloat, "float");
+	}
+	if (uses.halves) {
+		types.emplace_back(kHalf, "half");
+	}
+	std::string text = "namespace metal {\n";
+	const auto call = [&](const std::string& macro, std::initializer_list<std::string_view> arguments) {
+		std::string separator = macro + "(";
+		for (const std::string_view argument: arguments) {
+			text += separator + std::string(argument);
+			separator = ", ";
+		}
+		text += ")\n";
+	};
+	for (const auto& [d, element]: types) {
+		for (const auto& a: types) {
+			for (const auto& b: types) {
+				const bool bfloatOperands = d == kBFloat || a.first == kBFloat || b.first == kBFloat;
+				for (const auto& c: types) {
+					if (bfloatOperands || c.first == kBFloat) {
+						call("__MSLC_SIMDGROUP_ACCUMULATE", { d, a.first, b.first, c.first, element, "float" });
+					}
+				}
+				if (bfloatOperands) {
+					call("__MSLC_SIMDGROUP_MULTIPLY", { d, a.first, b.first });
+				}
+			}
+		}
+	}
+	for (const auto& a: types) {
+		for (const auto& b: types) {
+			if (a.first == kBFloat || b.first == kBFloat) {
+				call("__MSLC_SIMDGROUP_OPERATORS", { a.first, b.first });
+			}
+		}
+	}
+	return text + "}\n";
+}
 
 // simdgroup_matrix<T, 8, 8>, simdgroup_matrix<T, 8> and make_filled_simdgroup_matrix with the same
 // arguments, starting at tokens[at] with "<" after it: replaced by the one name they stand for. Apple takes 8x8 of half,
 // float and bfloat only; an element type or size that is not written out is not resolved here.
-void rewriteTemplateId(PreprocessedSource& source, size_t at, bool& usesFloat, bool& usesHalf) {
+void rewriteTemplateId(PreprocessedSource& source, size_t at, Uses& uses) {
 	std::vector<Token>& tokens = source.tokens;
 	const bool makeFilled = tokens[at].text == kMakeFilled;
 	const auto fail = [&](const std::string& message) {
 		throw CompileError(describeOrigin(source, at) + ": " + message);
 	};
-	const char unresolved[] = "simdgroup_matrix<T, Cols, Rows> is lowered only with T written float or half and the "
-		"sizes written as the literal 8";
+	const char unresolved[] = "simdgroup_matrix<T, Cols, Rows> is lowered only with T written float, half or bfloat "
+		"and the sizes written as the literal 8";
 	const Token& element = tokens[at + 2];
 	// Each step reads a token only after one that is not the end of the file.
 	size_t end = at + 3;
@@ -162,10 +225,7 @@ void rewriteTemplateId(PreprocessedSource& source, size_t at, bool& usesFloat, b
 	if (sizes.empty() || (tokens[end].kind != TokenKind::Greater && !doubled)) {
 		fail(unresolved);
 	}
-	if (element.text == "bfloat") {
-		fail("simdgroup_matrix of bfloat is not lowered");
-	}
-	if (element.text != "float" && element.text != "half") {
+	if (element.text != "float" && element.text != "half" && element.text != "bfloat") {
 		static constexpr std::string_view scalars[] = { "bool", "char", "uchar", "short", "ushort", "int", "uint",
 			"long", "ulong", "double" };
 		if (std::find(std::begin(scalars), std::end(scalars), element.text) != std::end(scalars)) {
@@ -177,8 +237,10 @@ void rewriteTemplateId(PreprocessedSource& source, size_t at, bool& usesFloat, b
 		fail("invalid size for 'simdgroup_matrix'");
 	}
 	const bool isHalf = element.text == "half";
-	(isHalf ? usesHalf : usesFloat) = true;
-	tokens[at].text = makeFilled ? (isHalf ? kFilledHalf : kFilledFloat) : (isHalf ? kHalf : kFloat);
+	const bool isBFloat = element.text == "bfloat";
+	(isHalf ? uses.halves : isBFloat ? uses.bfloats : uses.floats) = true;
+	tokens[at].text = makeFilled ? (isHalf ? kFilledHalf : isBFloat ? kFilledBFloat : kFilledFloat)
+		: (isHalf ? kHalf : isBFloat ? kBFloat : kFloat);
 	if (doubled) {
 		// The outer list's ">" stays.
 		tokens[end].kind = TokenKind::Greater;
@@ -207,8 +269,7 @@ bool isOwnName(const std::vector<Token>& tokens, std::string_view name) {
 void addSimdgroupMatrixLibrary(PreprocessedSource& source) {
 	const bool ownTemplate = isOwnName(source.tokens, kTemplate);
 	const bool ownMakeFilled = isOwnName(source.tokens, kMakeFilled);
-	bool usesFloat = false;
-	bool usesHalf = false;
+	Uses uses;
 	// A file that names neither gets neither, so its kernels need no barrier and no subgroup size.
 	bool usesMemory = false;
 	std::optional<size_t> threadElements;
@@ -226,18 +287,16 @@ void addSimdgroupMatrixLibrary(PreprocessedSource& source) {
 			}
 			continue;
 		}
-		if (token.text == "simdgroup_bfloat8x8") {
-			throw CompileError(describeOrigin(source, i) + ": simdgroup_bfloat8x8 is not lowered");
-		}
 		usesMemory = usesMemory || token.text == "simdgroup_load" || token.text == "simdgroup_store";
-		usesFloat = usesFloat || token.text == kFloat;
-		usesHalf = usesHalf || token.text == kHalf;
+		uses.floats = uses.floats || token.text == kFloat;
+		uses.halves = uses.halves || token.text == kHalf;
+		uses.bfloats = uses.bfloats || token.text == kBFloat;
 		if (((token.text == kTemplate && !ownTemplate) || (token.text == kMakeFilled && !ownMakeFilled))
 			&& source.tokens[i + 1].kind == TokenKind::Less) {
-			rewriteTemplateId(source, i, usesFloat, usesHalf);
+			rewriteTemplateId(source, i, uses);
 		}
 	}
-	if (!usesFloat && !usesHalf) {
+	if (!uses.floats && !uses.halves && !uses.bfloats) {
 		return;
 	}
 	if (threadElements) {
@@ -248,10 +307,12 @@ void addSimdgroupMatrixLibrary(PreprocessedSource& source) {
 
 	PreprocessOptions options;
 	options.sourcePath = "<metal_simdgroup_matrix>";
-	options.macros.emplace_back("__MSLC_SIMDGROUP_FLOAT", usesFloat ? "1" : "0");
-	options.macros.emplace_back("__MSLC_SIMDGROUP_HALF", usesHalf ? "1" : "0");
+	options.macros.emplace_back("__MSLC_SIMDGROUP_FLOAT", uses.floats ? "1" : "0");
+	options.macros.emplace_back("__MSLC_SIMDGROUP_HALF", uses.halves ? "1" : "0");
+	options.macros.emplace_back("__MSLC_SIMDGROUP_BFLOAT", uses.bfloats ? "1" : "0");
 	options.macros.emplace_back("__MSLC_SIMDGROUP_LOAD_OR_STORE", usesMemory ? "1" : "0");
-	PreprocessedSource library = preprocess(std::string(kTypes) + kProducts, options);
+	PreprocessedSource library = preprocess(std::string(kTypes) + kProducts
+		+ (uses.bfloats ? bfloatProducts(uses) : std::string()), options);
 	library.tokens.pop_back();
 	library.origins.resize(library.tokens.size());
 
