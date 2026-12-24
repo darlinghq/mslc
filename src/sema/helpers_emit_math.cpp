@@ -719,6 +719,10 @@ Id Emitter::emitExponentBuiltin(const MathBuiltin& builtin, const std::vector<Ex
 	constexpr uint32_t kLdexp = 53;
 	const std::string name = builtin.name;
 	Id value = emitNonComponent(*arguments[0], name);
+	// ldexp, frexp, modf and sincos take a scalar bfloat as a float and give a float (measured with Apple's compiler).
+	if (_types.isBFloat(_builder.typeOf(value))) {
+		value = widenBFloat(value);
+	}
 	if (floatVariant) {
 		value = floatVariantResult(value, *floatVariant);
 	}
@@ -816,6 +820,48 @@ Id Emitter::emitExponentBuiltin(const MathBuiltin& builtin, const std::vector<Ex
 		{ isInfinity(widened), widened, glslInstruction(kLdexp, wide, { widened, exponent }) }));
 }
 
+// The specification names bfloat for the relational functions (MSL 6.5) and for no math or common one
+// (6.3, 6.6). A bfloat widens exactly, so the relational ones are answered on the float, vectors included.
+// Measured with Apple's compiler for the others: a scalar bfloat converts to float and the float overload
+// takes the call, while a bfloat vector matches nothing. abs, max, min, clamp, max3 and median3 also have
+// integer overloads, so there a float argument has to pick the float one.
+void Emitter::promoteBFloatArguments(const MathBuiltin& builtin, std::vector<Id>& values) {
+	const std::string name = builtin.name;
+	bool anyBFloat = false;
+	bool anyFloat = false;
+	for (const Id value: values) {
+		const Id type = _builder.typeOf(value);
+		if (builtin.shape != MathShape::Classify && _types.isBFloatVector(type)) {
+			throw CompileError(name + " takes no bfloat vector; convert the argument, as float3(x)");
+		}
+		anyBFloat = anyBFloat || _types.holdsBFloat(type);
+		anyFloat = anyFloat || (_types.isFloat(type) && _types.bitWidth(type) == 32);
+	}
+	if (!anyBFloat) {
+		return;
+	}
+	if (builtin.shape != MathShape::Classify) {
+		if (isIntegerOnlyShape(builtin.shape)) {
+			throw CompileError(name + " takes integers, not a bfloat");
+		}
+		if (builtin.signedInstruction != kNoInstruction && !anyFloat) {
+			throw CompileError("a call of " + name + " with a bfloat and no float argument is ambiguous; "
+				"convert an argument, as float(x)");
+		}
+	}
+	for (Id& value: values) {
+		const Id type = _builder.typeOf(value);
+		if (_types.holdsBFloat(type)) {
+			value = widenBFloat(value);
+		} else if (builtin.signedInstruction == kNoInstruction
+				&& _types.vectorWidth(type) == 1
+				&& !(_types.isFloat(type) && _types.bitWidth(type) == 32)
+				&& (_types.isFloat(type) || _types.bitWidth(type) >= 8)) {
+			value = convert(value, type, _types.scalar(ScalarKind::Float));
+		}
+	}
+}
+
 Id Emitter::emitMathBuiltin(const MathBuiltin& builtin,
 	const std::vector<ExpressionPtr>& arguments, const std::string* floatVariant) {
 
@@ -836,24 +882,13 @@ Id Emitter::emitMathBuiltin(const MathBuiltin& builtin,
 		throw StageError(name + " is only available in fragment functions");
 	}
 
-	size_t bfloats = 0;
 	std::vector<Id> values;
 	for (const ExpressionPtr& argument: arguments) {
-		Id value = emitNonComponent(*argument, name);
-		Id type = _builder.typeOf(value);
-		// The specification names bfloat for the relational functions (MSL 6.5) and for no math or common one
-		// (6.3, 6.6). A bfloat widens exactly, with float's exponent range, so they are answered on the float.
-		// Of the math functions, Apple takes a scalar bfloat only where its float overload wins, giving a float.
-		if (_types.holdsBFloat(type)) {
-			const bool asFloat = _types.isBFloat(type) && isBFloatToFloatBuiltin(builtin.name);
-			if (floatVariant || (builtin.shape != MathShape::Classify && !asFloat)) {
-				throw CompileError(std::string(name) + " of a bfloat is not lowered; convert the argument, "
-					"as float(x) or float3(x)");
-			}
-			value = widenBFloat(value);
-			type = _builder.typeOf(value);
-			++bfloats;
-		}
+		values.push_back(emitNonComponent(*argument, name));
+	}
+	promoteBFloatArguments(builtin, values);
+	for (Id& value: values) {
+		const Id type = _builder.typeOf(value);
 		if (_types.matrixInfo(type)) {
 			throw CompileError(name + " takes scalars or vectors, not a matrix");
 		}
@@ -864,10 +899,9 @@ Id Emitter::emitMathBuiltin(const MathBuiltin& builtin,
 		if (!_types.isFloat(type) && _types.bitWidth(type) < 8 && !(bitFieldCount && _types.isBool(type))) {
 			throw CompileError(name + " takes numeric scalars or vectors");
 		}
-		values.push_back(floatVariant ? floatVariantResult(value, *floatVariant) : value);
-	}
-	if (bfloats != 0 && bfloats != values.size()) {
-		throw CompileError("the arguments of " + std::string(name) + " have to be all bfloat or none");
+		if (floatVariant) {
+			value = floatVariantResult(value, *floatVariant);
+		}
 	}
 
 	if (isDerivative) {

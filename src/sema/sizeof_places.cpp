@@ -828,6 +828,23 @@ std::optional<Type> Emitter::sizeofExpressionType(const Expression& expression) 
 					}
 					args.push_back(*arg);
 				}
+				// A scalar bfloat converts to float, as promoteBFloatArguments lowers it.
+				if (builtin && builtin->shape != MathShape::Classify
+					&& std::any_of(args.begin(), args.end(), [](const Type& arg) { return arg.scalar == ScalarKind::BFloat; })) {
+					const bool anyFloat = std::any_of(args.begin(), args.end(),
+						[](const Type& arg) { return arg.scalar == ScalarKind::Float; });
+					const bool refused = std::any_of(args.begin(), args.end(),
+						[](const Type& arg) { return arg.scalar == ScalarKind::BFloat && arg.isVector(); })
+						|| (builtin->signedInstruction != kNoInstruction && !anyFloat);
+					if (refused) {
+						return std::nullopt;
+					}
+					for (Type& arg: args) {
+						if (!arg.isVector()) {
+							arg.scalar = ScalarKind::Float;
+						}
+					}
+				}
 				// The fast and precise scopes declare float overloads only, and a scalar of another type converts
 				// to float (Apple types metal::fast::clamp(5, 0, 3) as float), as emitCall lowers it.
 				const bool floatScope = callee.compare(0, 13, "metal::fast::") == 0
@@ -855,14 +872,6 @@ std::optional<Type> Emitter::sizeofExpressionType(const Expression& expression) 
 							|| args[2].vectorWidth != out.vectorWidth))) {
 						return std::nullopt;
 					}
-					out.isConst = false;
-					out.addressSpace = AddressSpace::None;
-					return out;
-				}
-				if (args.size() == 1 && !args[0].isVector() && args[0].scalar == ScalarKind::BFloat
-					&& isBFloatToFloatBuiltin(builtin->name)) {
-					Type out = args[0];
-					out.scalar = ScalarKind::Float;
 					out.isConst = false;
 					out.addressSpace = AddressSpace::None;
 					return out;

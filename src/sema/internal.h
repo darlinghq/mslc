@@ -40,8 +40,6 @@ uint32_t halfBitsOf(double value);
 uint32_t bfloatBitsOf(double value);
 double bfloatValueOf(uint32_t bits);
 bool isRefusedBFloatConversion(ScalarKind from, ScalarKind to);
-// The math functions that Apple answers in float for a scalar bfloat.
-bool isBFloatToFloatBuiltin(const std::string& name);
 ScalarKind commonFloatKind(ScalarKind left, ScalarKind right);
 double halfValueOf(uint32_t bits);
 bool isIntegerKind(ScalarKind kind);
