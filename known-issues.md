@@ -373,7 +373,8 @@ on buffer pointers and into one local or file-scope constant array. A `constant 
 Apple accepts them: a row of a 2D constant array, a member array or `&` of a scalar at file scope as a pointer,
 a conditional of a constant array and a buffer, `t == p` of a constant array and a buffer pointer, a difference of
 two helper parameters given one array, `*t` and `*(t + n)` on an array name where no pointer local is declared,
-`const auto *q` without an address space, and `sizeof(q - p)` of a pointer local.
+`const auto *q` without an address space, `sizeof(q - p)` of a pointer local, and a call with a constant array name
+that overload resolution has to choose for.
 Among overloads, an atomic member passed to an atomic reference parameter (`f(c->n)`, `f(c->lanes[i])`) is
 refused.
 A `const thread T&` parameter beside one that can write a `thread T` is a pointer (#574), but a member or an element
