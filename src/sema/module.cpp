@@ -190,6 +190,7 @@ void Emitter::emitEntryPoint(Id functionType) {
 	loadDerivedBuiltins();
 	localizeBuiltins();
 	emitGridMask();
+	makeReassignedPointersVariables(_entryPoint->parameters, *_entryPoint->body);
 	emitFunctionBody(*_entryPoint->body);
 	if (!_terminated) {
 		terminate(spirv::OpReturn, { });

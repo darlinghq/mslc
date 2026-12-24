@@ -73,12 +73,14 @@ bool isComparison(BinaryOperator op) {
 } // namespace
 
 // A one-dimensional array in the function's own storage (a thread local, a threadgroup variable or a
-// threadgroup argument), which a thread or threadgroup pointer can point into.
+// threadgroup argument) or at file scope in the constant address space, which a pointer of that space can
+// point into.
 bool Emitter::isPointerBaseArray(const Binding& binding) const {
 	return binding.pointerBase.empty() && binding.isPointer && !binding.isBuffer
 		&& binding.bufferPointeeType == InvalidId
 		&& (binding.storageClass == spirv::StorageClass::Function
-			|| binding.storageClass == spirv::StorageClass::Workgroup)
+			|| binding.storageClass == spirv::StorageClass::Workgroup
+			|| binding.storageClass == spirv::StorageClass::Private)
 		&& binding.pointeeMsl.arrayRank() == 1 && !binding.pointeeMsl.isStdArray;
 }
 
@@ -556,6 +558,20 @@ ExpressionPtr Emitter::rewriteArrayPointers(const Expression& expression, bool d
 	return copy;
 }
 
+// &a[2] - a, or two pointers into one array held in no local: the difference of their element offsets.
+const Expression* Emitter::arrayPointerDifference(const Expression& expression) {
+	auto left = arrayPointerValue(*expression.left, true);
+	auto right = left ? arrayPointerValue(*expression.right, true) : std::nullopt;
+	if (!left || !right || !left->offset || !right->offset) {
+		return nullptr;
+	}
+	requireSamePointerBase(*left, *right, "the two sides of a pointer difference");
+	_loweredPointerExpressions.push_back(makeBinary(BinaryOperator::Subtract,
+		makeLong(std::move(left->offset), expression.line),
+		makeLong(std::move(right->offset), expression.line), expression.line));
+	return _loweredPointerExpressions.back().get();
+}
+
 void Emitter::rejectSinglePointerStep(const std::string& name) {
 	throw CompileError("a pointer to a single variable (\"" + name + "\") reaches that variable as *p, p[0] or "
 		"p->m; indexing, stepping or reassigning it is not lowered");
@@ -597,10 +613,13 @@ void Emitter::declareArrayPointerLocal(const VariableDeclaration& declaration, c
 	}
 	const Binding array = _bindings.at(value->base);
 	const bool threadgroup = array.storageClass == spirv::StorageClass::Workgroup;
-	if (declared.addressSpace != AddressSpace::None
-		&& declared.addressSpace != (threadgroup ? AddressSpace::Threadgroup : AddressSpace::Thread)) {
+	const bool constant = array.storageClass == spirv::StorageClass::Private;
+	const AddressSpace space = threadgroup ? AddressSpace::Threadgroup
+		: constant ? AddressSpace::Constant : AddressSpace::Thread;
+	if ((declared.addressSpace != AddressSpace::None || (constant && !declared.isAuto))
+		&& declared.addressSpace != space) {
 		throw CompileError("the pointer " + quoted + " is in the " + addressSpaceName(declared.addressSpace)
-			+ " address space, but points into " + (threadgroup ? "threadgroup" : "thread")
+			+ " address space, but points into " + addressSpaceName(space)
 			+ " memory, and Metal does not convert between address spaces");
 	}
 	Type element = array.pointeeMsl;
@@ -618,13 +637,13 @@ void Emitter::declareArrayPointerLocal(const VariableDeclaration& declaration, c
 			throw CompileError("the pointer " + quoted + " points at " + plain(declared) + ", and the array it is "
 				"given holds " + plain(element));
 		}
-		if (value->readOnly && !declared.isConst) {
+		if (value->readOnly && !declared.isConst && !constant) {
 			throw CompileError(array.readOnly
 				? "the pointer " + quoted + " is to non-const, but is given a const array"
 				: "cannot initialize a pointer to non-const (" + quoted + ") from a pointer to const");
 		}
 	}
-	const bool readOnly = declared.isAuto ? value->readOnly : declared.isConst;
+	const bool readOnly = declared.isAuto || constant ? value->readOnly : declared.isConst;
 	if (value->base.front() != '<' || (readOnly && !array.readOnly)) {
 		const std::string alias = std::string(readOnly ? "<const array " : "<array ")
 			+ std::to_string(_arrayPointerLocals) + " of " + value->base + ">";

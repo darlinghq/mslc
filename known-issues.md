@@ -366,7 +366,14 @@ A pointer to a whole variable (`&x`: scalar, vector, matrix or struct) is a loca
 as `*p`, `p[0]` or `p->m`. A helper takes a thread or threadgroup pointer as the array or variable plus an int
 offset, and is emitted once per array length and threadgroup variable (#517). `&s.m` given to a `thread` pointer
 parameter is copied in and out, and refused where another argument reaches `s` or the member or `s` is const.
-A helper given an array itself cannot step its pointer parameter (given `&a[0]` it can).
+A pointer parameter of a kernel or helper is a variable: it can be assigned, stepped and stepped in `*p++`. Given a
+thread or threadgroup array, it moves within that array only. `p - q` of two pointers to one type is a `ptrdiff_t`,
+on buffer pointers and into one local or file-scope constant array. A `constant T*` parameter and a
+`constant T*` local take a one-dimensional file-scope constant array, `&t[i]` or `t + n`. Not lowered, though
+Apple accepts them: a row of a 2D constant array, a member array or `&` of a scalar at file scope as a pointer,
+a conditional of a constant array and a buffer, `t == p` of a constant array and a buffer pointer, a difference of
+two helper parameters given one array, `*t` and `*(t + n)` on an array name where no pointer local is declared,
+`const auto *q` without an address space, and `sizeof(q - p)` of a pointer local.
 Among overloads, an atomic member passed to an atomic reference parameter (`f(c->n)`, `f(c->lanes[i])`) is
 refused.
 A `const thread T&` parameter beside one that can write a `thread T` is a pointer (#574), but a member or an element
@@ -376,9 +383,8 @@ Not lowered, though Apple accepts them: an uninitialised thread/threadgroup poin
 2D row kept in a local, `&s.m` of a threadgroup struct as a helper argument, a thread pointer local given to a member
 function or a function template, indexing, stepping or reassigning a pointer to a single variable, reassigning or
 selecting between two different local arrays or variables, returning or storing a pointer local in a struct, a `thread`/`threadgroup` pointer into a `metal::array`,
-an array of pointers, a pointer to a pointer, `p - q` on buffer pointers, a
-null thread or threadgroup pointer, `*p++` on a kernel buffer pointer parameter (a pointer local takes it),
-a `bool` pointee on a buffer pointer. A conditional of two buffer pointers runs only the chosen arm when
+an array of pointers, a pointer to a pointer, a
+null thread or threadgroup pointer, a `bool` pointee on a buffer pointer. A conditional of two buffer pointers runs only the chosen arm when
 either has a side effect or a load that could fault, and selects between them otherwise. The value of an assignment to a
 thread or threadgroup pointer local (`if ((p = a))`, `q = p = a`, `(p = a)[1]`) is not lowered either: C++ gives the pointer, which is true
 in a condition, and mslc refuses it. Assign it in a statement of its own (#549).

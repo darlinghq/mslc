@@ -2630,16 +2630,19 @@ Emitter::HelperFunction& Emitter::pointerSpecialisation(const Expression& call, 
 
 		// A device or constant pointer takes a whole buffer: an entry point's
 		// own buffer parameter, or the pointer parameter of the calling helper.
+		// A constant pointer also takes a file-scope constant array.
+		const bool constantArray = parameter.type.addressSpace == AddressSpace::Constant && definition.body
+			&& !isExported(definition) && pointsIntoConstantArray(&argument);
 		if (parameter.type.addressSpace == AddressSpace::Device
-			|| parameter.type.addressSpace == AddressSpace::Constant) {
+			|| (parameter.type.addressSpace == AddressSpace::Constant && !constantArray)) {
 			arrays[first + i] = bufferPointerArgument(argument, parameter, what);
 			continue;
 		}
 
 		// A thread or threadgroup pointer takes a local array, a pointer into one, or a whole variable.
 		const bool threadgroup = parameter.type.addressSpace == AddressSpace::Threadgroup;
-		const spirv::StorageClassValue storage = threadgroup
-			? spirv::StorageClass::Workgroup : spirv::StorageClass::Function;
+		const spirv::StorageClassValue storage = threadgroup ? spirv::StorageClass::Workgroup
+			: constantArray ? spirv::StorageClass::Private : spirv::StorageClass::Function;
 		if (isNullPointerConstant(argument)) {
 			throw CompileError(what + " is a null pointer, and parameter \"" + parameter.name + "\" is a "
 				+ (threadgroup ? "threadgroup" : "thread") + " pointer; a null thread or threadgroup pointer is "
@@ -2712,14 +2715,15 @@ Emitter::HelperFunction& Emitter::pointerSpecialisation(const Expression& call, 
 				+ parameter.name + "\" points at " + spelled(wanted, wantedShape)
 				+ packingNote(element, wanted));
 		}
-		if ((value ? value->readOnly : binding->readOnly) && !parameter.type.isConst) {
+		if ((value ? value->readOnly : binding->readOnly) && !parameter.type.isConst && !constantArray) {
 			throw CompileError(what + " is const, and parameter \"" + parameter.name
 				+ "\" is a pointer that can change it");
 		}
 
 		lengths[first + i] = binding->pointeeMsl.arrayLength.value_or(0);
 		arrays[first + i] = binding->id;
-		if (threadgroup) {
+		// A module-scope variable is named by the helper itself, not passed to it.
+		if (threadgroup || constantArray) {
 			variables[first + i] = binding->id;
 			types[first + i] = binding->pointeeType;
 		}
