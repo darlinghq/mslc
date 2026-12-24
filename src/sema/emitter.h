@@ -1168,6 +1168,10 @@ uint32_t descriptorSet() const {
 	bool assignPointerLocal(const Expression& left, const Expression& right, std::optional<BinaryOperator> compound);
 	void assignPointerMember(const Expression& left, const Expression& right, std::optional<BinaryOperator> compound);
 	std::optional<Id> emitPointerComparison(const Expression& expression);
+	std::optional<Id> emitPointerDifference(const Expression& expression);
+	const Expression* arrayPointerDifference(const Expression& expression);
+	bool pointsIntoConstantArray(const Expression* expression);
+	void makeReassignedPointersVariables(const std::vector<Parameter>& parameters, const Statement& body);
 	Id bufferPointerArgument(const Expression& argument, const Parameter& parameter,
 		const std::string& what);
 	Id referenceArgument(const Expression& argument, const Parameter& parameter,

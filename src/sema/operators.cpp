@@ -440,6 +440,9 @@ Id Emitter::emitBinary(const Expression& expression) {
 	if (const std::optional<Id> compared = emitPointerComparison(expression)) {
 		return *compared;
 	}
+	if (const std::optional<Id> distance = emitPointerDifference(expression)) {
+		return *distance;
+	}
 	if (const Expression* call = operatorCall(expression)) {
 		return emitCall(*call);
 	}

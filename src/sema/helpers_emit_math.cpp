@@ -142,8 +142,10 @@ void Emitter::emitHelper(const HelperFunction& helper) {
 		}
 
 		if (parameter.type.isPointer) {
+			const bool constantArray = parameter.type.addressSpace == AddressSpace::Constant
+				&& i < helper.threadgroupVariables.size() && helper.threadgroupVariables[i] != InvalidId;
 			if (parameter.type.addressSpace == AddressSpace::Device
-				|| parameter.type.addressSpace == AddressSpace::Constant) {
+				|| (parameter.type.addressSpace == AddressSpace::Constant && !constantArray)) {
 				// A pointer to one element of the buffer the argument named: p[i]
 				// steps by the element's Metal size, and *p and p->field reach
 				// element 0; the element is the laid-out form a buffer member has.
@@ -171,12 +173,21 @@ void Emitter::emitHelper(const HelperFunction& helper) {
 			const uint32_t length = helper.arrayLengths[i];
 			Type pointee = length ? boundArray(parameter.type, length) : parameter.type;
 			pointee.isPointer = false;
+			// A constant array is always a pointer at an offset, so that every pointer form the helper
+			// writes is lowered, as for one given a buffer.
+			if (constantArray && offsets[i] == InvalidId) {
+				offsets[i] = _builder.emitDeclTyped(spirv::OpConstant, _types.scalar(ScalarKind::Int), { 0 });
+			}
 			const bool direct = length && offsets[i] == InvalidId;
 			const std::string base = direct ? parameter.name : "<pointee of " + parameter.name + ">";
 			const bool threadgroup = parameter.type.addressSpace == AddressSpace::Threadgroup;
-			bindLocal(base, values[i], threadgroup ? helper.threadgroupTypes[i]
+			bindLocal(base, values[i], threadgroup || constantArray ? helper.threadgroupTypes[i]
 					: length ? arrayTypeOf(pointee) : declaredTypeOf(pointee), pointee,
-				threadgroup ? spirv::StorageClass::Workgroup : spirv::StorageClass::Function);
+				threadgroup ? spirv::StorageClass::Workgroup
+					: constantArray ? spirv::StorageClass::Private : spirv::StorageClass::Function);
+			if (constantArray) {
+				_bindings[base].readOnly = true;
+			}
 			if (!direct) {
 				Type element = pointee;
 				element.dropOuterDimension();
@@ -263,6 +274,7 @@ void Emitter::emitHelper(const HelperFunction& helper) {
 		_deducedReturns[&definition] = declared;
 	}
 
+	makeReassignedPointersVariables(definition.parameters, *definition.body);
 	emitFunctionBody(*definition.body);
 	// An auto function no return gave a value to returns void.
 	if (returnTypeOf(definition).isAuto) {

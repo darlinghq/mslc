@@ -964,6 +964,10 @@ void Emitter::emitValueDeclaration(const VariableDeclaration& declaration, const
 	// message names "float *" rather than "float".
 	if (type.isPointer && !declaration.isReference && (type.addressSpace == AddressSpace::Device
 		|| type.addressSpace == AddressSpace::Constant)) {
+		if (type.addressSpace == AddressSpace::Constant && pointsIntoConstantArray(declaration.initializer.get())) {
+			declareArrayPointerLocal(declaration, type);
+			return;
+		}
 		declarePointerLocal(declaration, type);
 		return;
 	}
