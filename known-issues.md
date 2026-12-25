@@ -324,6 +324,11 @@ Apple on a `texture_buffer`.
 - Vulkan wants the image of an atomic to be R32ui or R32i, so a texture an atomic is called on is declared with that
   format (the other textures stay `Unknown`) and its reflection entry has `"storage_format": "R32ui"` or `"R32i"`. The
   host has to bind a view of that format; Apple takes whatever format the texture has.
+- Vulkan wants the image view an unnormalized sampler reads to have a single level, so a texture parameter of the entry
+  point that the entry point samples through a `coord::pixel` constexpr sampler has `"pixel_sampled": true` in its
+  reflection entry, and the host binds a view of its first level and layer (Metal reads level 0 through such a sampler).
+  Not marked: a texture sampled that way inside a helper function, an element of a texture array, and a texture of an
+  argument buffer; those are bound with all their levels.
 - A texture handed to a helper function keeps the format, however it is named (by name, `&t`, `*p`, an alias, a member
   of a struct of texture pointers, a helper that returns it), through template, member and nested helpers. Which
   textures need it is found by emitting: only an atomic in a function the entry point reaches counts, and a helper is

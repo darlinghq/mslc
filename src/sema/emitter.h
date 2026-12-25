@@ -212,6 +212,12 @@ class Emitter {
 	std::vector<JumpTarget> _jumpTargets;
 
 	std::string _reflection;
+	// Where in _reflection the entry of each texture parameter that is a single texture ends (just before its
+	// closing " }"), by the texture's variable, and the textures a coord::pixel sampler samples: their entries
+	// get "pixel_sampled": true once the entry point is emitted (see markPixelSampledTextures()).
+	std::map<Id, size_t> _textureEntryEnds;
+	std::set<Id> _pixelSampledTextures;
+	void markPixelSampledTextures();
 	// The next descriptor binding a texture or sampler takes, and the
 	// constexpr samplers declared so far in the entry point.
 	uint32_t _nextBinding = 0;

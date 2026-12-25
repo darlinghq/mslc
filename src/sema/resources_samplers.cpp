@@ -15,6 +15,24 @@ void Emitter::addReflectionEntry(const std::string& entry) {
 	_reflection += "\t\t\t\t" + entry + "\n";
 }
 
+// A texture sampled through a constexpr sampler with coord::pixel is read at its base level only (MSL: such a
+// sampler reads level 0), and Vulkan wants the image view an unnormalized sampler reads to have a single level, so
+// the host binds a view of the first level and layer for it. Its reflection entry says so with "pixel_sampled".
+void Emitter::markPixelSampledTextures() {
+	std::vector<size_t> ends;
+	for (Id texture: _pixelSampledTextures) {
+		auto found = _textureEntryEnds.find(texture);
+		if (found != _textureEntryEnds.end()) {
+			ends.push_back(found->second);
+		}
+	}
+	// from the last, so that an insertion does not move the places still to be written
+	std::sort(ends.rbegin(), ends.rend());
+	for (size_t end: ends) {
+		_reflection.insert(end, ", \"pixel_sampled\": true");
+	}
+}
+
 // A lod_clamp bound as a JSON number: the shortest decimal form of the float.
 std::string lodNumber(float value) {
 	char text[32];
@@ -238,7 +256,7 @@ void Emitter::declareResources(const std::vector<std::pair<size_t, const Paramet
 		const std::string formatKey = length ? std::string()
 			: "entry " + _entryPoint->name + "#" + std::to_string(entry.index);
 		const bool atomic = needsAtomicImage(formatKey);
-		declareTextureVariable(entry.parameter->type, entry.parameter->name, binding, length, atomic);
+		const Id variable = declareTextureVariable(entry.parameter->type, entry.parameter->name, binding, length, atomic);
 		Binding& declared = _bindings[entry.parameter->name];
 		if (const auto* fixed = std::get_if<uint32_t>(&entry.metalIndex)) {
 			declared.hasMetalIndex = true;
@@ -267,6 +285,10 @@ void Emitter::declareResources(const std::vector<std::pair<size_t, const Paramet
 			+ ", \"param_index\": " + std::to_string(entry.index)
 			+ gateJson(entry.parameter->attributes.functionConstant)
 			+ ", \"name\": \"" + entry.parameter->reflectedName() + "\" }");
+		if (!length && !texelBuffer) {
+			// the entry ends with " }\n"
+			_textureEntryEnds[variable] = _reflection.size() - 3;
+		}
 	}
 
 	for (const Entry& entry: samplers) {
