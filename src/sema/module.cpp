@@ -441,6 +441,8 @@ std::string Emitter::run() {
 			_interface.push_back(array.variable);
 		}
 		_reflection.clear();
+		_textureEntryEnds.clear();
+		_pixelSampledTextures.clear();
 		_argumentBuffers.clear();
 		_embeddedSamplers.clear();
 		_fileScopeSamplerBindings.clear();
@@ -469,6 +471,7 @@ std::string Emitter::run() {
 
 		emitEntryPoint(functionType);
 		finishPushBlock();
+		markPixelSampledTextures();
 
 		document += "\t\t{\n";
 		document += "\t\t\t\"name\": " + jsonString(_entryPoint->apiName()) + ",\n";

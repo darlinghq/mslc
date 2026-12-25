@@ -176,9 +176,11 @@ Id Emitter::emitTextureSample(const Expression& call, const Binding& texture, bo
 		}
 	}
 
-	// Vulkan requires Lod 0 through an unnormalized sampler, whatever level() says.
+	// Vulkan requires Lod 0 through an unnormalized sampler, whatever level() says, and a view of one level, which
+	// the reflection asks the host for (markPixelSampledTextures()).
 	if (sampler.unnormalizedSampler) {
 		lod = _builder.emitDeclTyped(spirv::OpConstant, floatType, { 0u });
+		_pixelSampledTextures.insert(texture.id);
 	}
 
 	const bool noOption = lod == InvalidId && bias == InvalidId && gradientX == InvalidId;
