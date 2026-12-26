@@ -223,8 +223,8 @@ void Emitter::loadStageInputs() {
 	const Id local = _builder.emitDeclTyped(spirv::OpVariable,
 		_types.pointer(spirv::StorageClass::Function, structType),
 		{ static_cast<uint32_t>(spirv::StorageClass::Function) });
-	_builder.emit(spirv::OpStore, { local,
-		_builder.emitTyped(spirv::OpCompositeConstruct, structType, fields) });
+	// An empty [[stage_in]] struct has no inputs to construct it from.
+	_builder.emit(spirv::OpStore, { local, composeStruct(structType, fields) });
 
 	bindLocal(_stageIn->name, local, structType, _stageIn->type);
 }
