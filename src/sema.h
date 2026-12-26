@@ -46,6 +46,8 @@ private:
 	std::map<std::pair<spirv::StorageClassValue, spirv::Id>, spirv::Id> _pointers;
 	std::map<std::string, spirv::Id> _structs;
 	std::map<std::string, spirv::Id> _valueStructs;
+	// Value structs, and arrays of them, that hold a pointer into a buffer.
+	std::set<spirv::Id> _holdingPointers;
 	std::map<std::string, spirv::Id> _elementStructs;
 	std::map<std::string, spirv::Id> _allBytesStructs;
 	// The size in bytes of each array-element struct, which is the stride an
@@ -210,6 +212,7 @@ public:
 	// OpConstant's literal count follows the width, so a 64-bit value needs two
 	// words. A vector, a matrix or a struct is OpConstantNull.
 	spirv::Id zero(spirv::Id type);
+	bool holdsPointer(spirv::Id type) const { return _holdingPointers.count(type) != 0; }
 
 	// One in a numeric scalar or vector type, in every component. A bool
 	// converts to this where it is true.
@@ -224,6 +227,7 @@ public:
 	// used as a constant or an interface member is laid out by whatever holds
 	// it. InvalidId when the name is not declared.
 	spirv::Id valueStruct(const std::string& name);
+	spirv::Id pointerMember(const Type& type);
 
 	// The members a struct has in a buffer (see StorageLayout), laid out the way Metal lays it out.
 	StorageLayout storageLayoutFor(const StructDecl& decl) const;

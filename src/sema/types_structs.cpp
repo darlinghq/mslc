@@ -57,6 +57,13 @@ uint32_t TypeTable::alignmentOf(Id type, bool packed) const {
 }
 
 Id TypeTable::zero(Id type) {
+	// A pointer into a buffer has no null constant (spirv-val refuses OpConstantNull of one), so neither has a
+	// value struct that holds one. Its only use of a zero is a variable with no initialiser, whose value is
+	// undefined; "{}" builds the null pointers member by member.
+	if (holdsPointer(type)) {
+		return _builder.emitDeclTyped(spirv::OpUndef, type, { });
+	}
+
 	// OpConstant is a scalar form; OpConstantNull zeroes every component and
 	// member of a vector, matrix or struct.
 	if (isAggregate(type) || isBFloat(type)) {
@@ -440,6 +447,19 @@ static void rejectConstructorOverInterpolant(const TranslationUnit& unit, const 
 	}
 }
 
+// The type a value struct holds a pointer member as: the address of a struct as a 64-bit integer, as a struct
+// in a buffer holds it, so that a struct may point at its own type; any other pointer as the pointer to its
+// buffer.
+Id TypeTable::pointerMember(const Type& type) {
+	if (!type.namedType.empty()) {
+		return scalar(ScalarKind::ULong);
+	}
+	const Id pointee = type.isMatrix() ? matrix(type.scalar, type.matrixColumns, type.vectorWidth)
+		: type.vectorWidth > 1 ? vector(type.scalar, type.vectorWidth)
+		: scalar(type.storageScalar());
+	return bufferPointer(blockStructFor(pointee, type.isPacked));
+}
+
 Id TypeTable::valueStruct(const std::string& name) {
 	const auto cached = _valueStructs.find(name);
 	if (cached != _valueStructs.end()) {
@@ -463,8 +483,20 @@ Id TypeTable::valueStruct(const std::string& name) {
 	_valueStructs.emplace(name, InvalidId);
 	std::vector<Id> fieldTypes;
 	for (const StructField& field: decl->fields) {
+		if (field.type.isPointer && field.type.addressSpace != AddressSpace::Device
+			&& field.type.addressSpace != AddressSpace::Constant) {
+			throw CompileError("a pointer member (\"" + field.name + "\" of \"" + name + "\") has to point at "
+				"device or constant memory to be lowered");
+		}
+		if (field.type.isPointer && (field.type.arrayLength || field.type.resource != ResourceKind::None)) {
+			throw CompileError("the member \"" + field.name + "\" of \"" + name + "\" is an array of pointers, "
+				"which mslc does not lower");
+		}
+		// The same representation a struct in a buffer holds: the address of a struct as a 64-bit integer (so a
+		// struct can point at its own type), any other pointer as the pointer to its buffer.
 		if (field.type.isPointer) {
-			throw CompileError("a pointer field in value struct \"" + name + "\" is not lowered yet");
+			fieldTypes.push_back(pointerMember(field.type));
+			continue;
 		}
 		Id fieldType = !field.type.namedType.empty() ? valueStruct(field.type.namedType)
 			: field.type.isMatrix() ? matrix(field.type.scalar, field.type.matrixColumns, field.type.vectorWidth)
@@ -490,6 +522,11 @@ Id TypeTable::valueStruct(const std::string& name) {
 		fieldTypes.push_back(scalar(ScalarKind::UInt));
 	}
 	const Id id = _builder.emitDecl(spirv::OpTypeStruct, fieldTypes);
+	for (size_t i = 0; i < decl->fields.size(); ++i) {
+		if ((decl->fields[i].type.isPointer && decl->fields[i].type.namedType.empty()) || holdsPointer(fieldTypes[i])) {
+			_holdingPointers.insert(id);
+		}
+	}
 
 	// Value structs need no buffer layout decorations.
 	_valueStructs[name] = id;

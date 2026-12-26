@@ -712,6 +712,8 @@ Id Emitter::emitMemberAddress(const Expression& expression, Id& outFieldType, bo
 		? nullptr : _unit.findStruct(current.namedType);
 	const bool structPlace = arrayInBuffer && held && structHolds(_unit, *held, kHoldsDescriptors | kHoldsPointers);
 	outFieldType = structPlace || (current.isPointer && arrayInBuffer) ? InvalidId
+		// A value struct holds a pointer in its own form, not as the pointee.
+		: current.isPointer && !current.arrayLength ? _types.pointerMember(current)
 		: current.arrayLength && !current.isPointer ? arrayTypeOf(current) : declaredTypeOf(current);
 	if ((current.arrayLength || current.isPointer) && arrayInBuffer) {
 		// A struct in a buffer holds its array with a stride, which is another type than the
