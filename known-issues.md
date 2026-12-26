@@ -1937,10 +1937,25 @@ function template deduces T from `TextureEnv<texture2d<T>>` and from a texture t
 Apple accepts, and mslc refuses (each a loud error): a member assigned under a condition or in a loop (relative to
 the declaration), assigned twice, or read before it is assigned; passing a struct one of whose members is not
 assigned; assigning a member of a parameter's struct; passing a struct built from a helper's own texture
-parameters to another function; assigning a whole struct (`a = b;`); a struct that mixes texture or sampler
-pointers with other members; and a constant reference parameter of such a struct. A texture or sampler member
-that is not a pointer makes the struct an argument buffer when it is taken by reference (next section) and a
-struct of resources when it is taken by value (below).
+parameters to another function; assigning a whole struct (`a = b;`); and a constant reference parameter of such a
+struct. A struct that mixes these pointers with other members, or holds a texture or sampler by value, is taken
+apart (next section).
+
+## Structs that hold textures, samplers or pointers in thread memory
+
+A local, a by-value parameter or a `thread S&` parameter whose struct holds a texture or sampler by value, or a
+thread or threadgroup pointer beside other members, is taken apart before lowering: each such member (also in a
+nested struct or a fixed array of them) is a variable of its own, and the other members stay a struct. In a struct
+of resources only (textures, samplers, device and constant pointers) the pointers are variables too, as they are
+separate parameters when such a struct is passed. A struct of device and constant pointers and data is an ordinary
+value. Helpers may copy, pass, assign member by member and return these structs; `tests/probes/opaque_members/`.
+
+Which texture, sampler or pointer a member names is settled while compiling, so Apple accepts, and mslc refuses
+(each a loud error): assigning such a member under a condition or in a loop, or through a reference parameter;
+indexing an array of them by anything but a constant; choosing one with `?:`; returning, in such a member, anything
+but a parameter (or part of one), or different ones from different return statements; a helper used before its
+definition; a braced list as an argument of a call (`look({t, s})`; write `look(Pair{t, s})`); a member function,
+a constructor or a union in such a struct; and such a struct in a function template.
 
 ## Structs of resources passed by value (MSL 2.12.2, #510)
 
@@ -3004,6 +3019,7 @@ Refused:
 - A matrix or scalar source (Apple refuses a matrix, measured), and tuple-like types of the program.
 - A reference to the components of a vector lvalue.
 - A struct with an anonymous union, or with a pointer, texture or sampler member.
+  (Structured bindings only; see "Structs that hold textures, samplers or pointers" for other uses.)
 - By reference, an array in device or constant memory (a member or an element) that is not a one-dimensional array
   of scalars, vectors or matrices. A by-value binding of the same struct is taken.
 - A binding at program scope, a `static` or `constexpr` one, and a braced list as the source.

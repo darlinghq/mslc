@@ -461,6 +461,10 @@ struct ModuleOptions {
 std::string emitModule(spirv::Builder& builder, const TranslationUnit& unit,
 	const std::vector<const FunctionDecl*>& entryPoints, const ModuleOptions& options);
 
+// Takes apart each thread variable of a struct that holds textures, samplers or thread pointers, which has no
+// SPIR-V value. Run once on the parsed unit, before expandResourceParameters.
+void splitOpaqueMembers(TranslationUnit& unit);
+
 // Rewrites each by-value struct-of-resources parameter of an entry point or helper into one parameter per
 // member, and the arguments of calls passing one. Run once on the parsed unit, before emitModule.
 void expandResourceParameters(TranslationUnit& unit);

@@ -86,6 +86,7 @@ namespace {
 					+ error.what());
 			}
 		}();
+		mslc::splitOpaqueMembers(unit);
 		mslc::expandResourceParameters(unit);
 
 		mslc::spirv::Builder builder;
