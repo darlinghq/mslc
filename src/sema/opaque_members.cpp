@@ -63,6 +63,8 @@ struct Aggregate {
 struct Signature {
 	const FunctionDecl* function = nullptr;
 	std::vector<ShapePtr> parameters;
+	// Which parameters a call may leave out; kept here because the function's own list is rewritten.
+	std::vector<bool> defaulted;
 	ShapePtr result;
 	// For each leaf of the result: the parameter it is, and the path of the leaf in that parameter.
 	std::optional<std::vector<std::pair<size_t, std::string>>> returned;
@@ -289,6 +291,7 @@ private:
 		bool any = false;
 		for (const Parameter& parameter: function.parameters) {
 			signature.parameters.push_back(parameterShape(parameter));
+			signature.defaulted.push_back(parameter.hasDefault);
 			any = any || signature.parameters.back();
 		}
 		if (!function.returnsReference && !function.returnType.isPointer && !function.returnType.namedType.empty()) {
@@ -493,6 +496,11 @@ private:
 		return leaves;
 	}
 
+	static bool isVoid(const Type& type) {
+		return type.scalar == ScalarKind::Void && type.namedType.empty() && !type.isPointer && !type.arrayLength
+			&& type.resource == ResourceKind::None && !type.vectorWidth && !type.matrixColumns;
+	}
+
 	void expression(ExpressionPtr& node) {
 		if (!node) {
 			return;
@@ -506,6 +514,17 @@ private:
 					"not used as a value here");
 			}
 			return;
+		}
+		// "(void)s;" uses nothing of s.
+		if (node->kind == ExpressionKind::Construct && node->constructType && node->arguments.size() == 1
+			&& isVoid(*node->constructType)) {
+			if (const std::optional<Place> at = place(*node->arguments[0]); at && at->shape->splits()) {
+				auto zero = std::make_unique<Expression>();
+				zero->kind = ExpressionKind::IntLiteral;
+				zero->line = node->line;
+				node->arguments[0] = std::move(zero);
+				return;
+			}
 		}
 		if (node->kind == ExpressionKind::Call && node->left && node->left->kind == ExpressionKind::Identifier) {
 			call(*node);
@@ -590,7 +609,7 @@ private:
 				bool matches = true;
 				for (size_t i = 0; i < signature.parameters.size() && matches; ++i) {
 					matches = i < count ? fits(*node.arguments[i], signature.parameters[i].get())
-						: signature.function->parameters.size() > i && signature.function->parameters[i].hasDefault;
+						: signature.defaulted[i] && !signature.parameters[i];
 				}
 				if (!matches) {
 					continue;
