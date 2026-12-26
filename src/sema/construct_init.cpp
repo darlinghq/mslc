@@ -546,6 +546,12 @@ Id Emitter::emitListScalarValue(const Type& target, const Expression& expression
 	return first;
 }
 
+// Whether an initialiser element is for the pointer a struct starts with, rather than a copy of the struct: a
+// pointer is no value to evaluate on its own, and is lowered by the member it initialises.
+bool Emitter::startsAtPointer(const StructDecl& decl, const Expression& element) {
+	return !decl.fields.empty() && decl.fields.front().type.isPointer && structOf(element) != &decl;
+}
+
 // Apple keeps the last initializer of each member, drops the earlier ones unevaluated (but still
 // type-checked) and evaluates the survivors in member order, whatever order they were written in.
 // A flat cursor over the element list places each element; a struct member that is reached by an
@@ -579,7 +585,7 @@ void Emitter::planStructElements(const StructDecl& decl, const std::vector<Initi
 		}
 		InitSlot slot;
 		slot.index = cursor;
-		const StructDecl* fieldDecl = field.namedType.empty() || field.arrayLength.has_value()
+		const StructDecl* fieldDecl = field.namedType.empty() || field.isPointer || field.arrayLength.has_value()
 			|| element.value->kind == ExpressionKind::InitList || !element.fieldName.empty()
 			? nullptr : _unit.findStruct(field.namedType);
 		// No brace elision into a pixel data type: the value would fill its stored bits.
@@ -589,7 +595,7 @@ void Emitter::planStructElements(const StructDecl& decl, const std::vector<Initi
 			const bool literal = kind == ExpressionKind::IntLiteral || kind == ExpressionKind::FloatLiteral
 				|| kind == ExpressionKind::BoolLiteral;
 			if (values[cursor]) { sourceType = _builder.typeOf(*values[cursor]); }
-			else if (!literal) { discardLifted([&] { sourceType = _builder.typeOf(emitExpression(*element.value)); }); }
+			else if (!literal && !startsAtPointer(*fieldDecl, *element.value)) { discardLifted([&] { sourceType = _builder.typeOf(emitExpression(*element.value)); }); }
 			const std::string* sourceName = _types.structNameOf(sourceType, nullptr);
 			if (!(sourceName && *sourceName == field.namedType)) {
 				if (fieldDecl->fields.empty()) {
@@ -619,6 +625,7 @@ void Emitter::planStructElements(const StructDecl& decl, const std::vector<Initi
 Id Emitter::emitInitSlot(const Type& field, const InitSlot& slot, std::vector<std::optional<Id>>& values) {
 	if (slot.group) { return emitInitPlan(field, *slot.group, values); }
 	const Expression& expression = *slot.element->value;
+	if (field.isPointer && !field.arrayLength) { return emitPointerMemberValue(field, expression); }
 	if (expression.kind == ExpressionKind::InitList) { return emitInitListValue(field, expression); }
 	if (!field.isPointer && !field.arrayLength) {
 		requireEnumValue(field.enumName, expression, "an element of the initializer list");
@@ -631,6 +638,19 @@ Id Emitter::emitInitSlot(const Type& field, const InitSlot& slot, std::vector<st
 		: convertImplicit(value, declaredTypeOf(field));
 }
 
+// A struct member that is a pointer to device or constant memory, in the form the value struct holds it: the
+// address of a struct as a 64-bit integer, any other as the pointer to its buffer.
+Id Emitter::emitPointerMemberValue(const Type& field, const Expression& expression) {
+	Parameter parameter;
+	parameter.type = field;
+	const Id pointer = bufferPointerArgument(expression, parameter, "the initialiser of a pointer member");
+	if (!field.namedType.empty()) {
+		return _builder.emitTyped(spirv::OpConvertPtrToU, _types.scalar(ScalarKind::ULong), { pointer });
+	}
+	const auto [pointee, block] = bufferParamTypes(field);
+	return _builder.emitTyped(spirv::OpBitcast, _types.bufferPointer(block), { pointer });
+}
+
 Id Emitter::emitInitPlan(const Type& target, const InitPlan& plan, std::vector<std::optional<Id>>& values) {
 	Expression empty;
 	empty.kind = ExpressionKind::InitList;
@@ -638,7 +658,9 @@ Id Emitter::emitInitPlan(const Type& target, const InitPlan& plan, std::vector<s
 	for (size_t i = 0; i < plan.decl->fields.size(); ++i) {
 		const Type& field = plan.decl->fields[i].type;
 		const InitSlot& slot = plan.slots[i];
-		fields.push_back(slot.element || slot.group ? emitInitSlot(field, slot, values) : emitInitListValue(field, empty));
+		fields.push_back(slot.element || slot.group ? emitInitSlot(field, slot, values)
+			: field.isPointer && !field.arrayLength ? emitPointerMemberValue(field, empty)
+			: emitInitListValue(field, empty));
 	}
 	return composeStruct(declaredTypeOf(target), fields);
 }
@@ -739,7 +761,7 @@ Id Emitter::emitInitListValue(const Type& target, const Expression& list) {
 		}
 		const bool hasArrayMember = std::any_of(decl.fields.begin(), decl.fields.end(),
 			[](const StructField& field) { return field.type.arrayLength.has_value(); });
-		if (hasArrayMember && list.elements.empty()) {
+		if (hasArrayMember && list.elements.empty() && !_types.holdsPointer(toType)) {
 			return _types.zero(toType);
 		}
 		std::vector<std::optional<Id>> values(list.elements.size());
@@ -750,7 +772,8 @@ Id Emitter::emitInitListValue(const Type& target, const Expression& list) {
 			return convertImplicit(emitExpression(*only), toType);
 		}
 		if (list.elements.size() == 1 && list.elements.front().fieldName.empty()
-			&& list.elements.front().value->kind != ExpressionKind::InitList) {
+			&& list.elements.front().value->kind != ExpressionKind::InitList
+			&& !startsAtPointer(decl, *list.elements.front().value)) {
 			values[0] = emitExpression(*list.elements.front().value);
 			const std::string* sourceName = _types.structNameOf(_builder.typeOf(*values[0]), nullptr);
 			if (sourceName && *sourceName == target.namedType) {

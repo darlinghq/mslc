@@ -1303,6 +1303,8 @@ uint32_t descriptorSet() const {
 	void planStructElements(const StructDecl& decl, const std::vector<InitializerElement>& elements,
 		size_t& cursor, std::vector<std::optional<Id>>& values, bool elided, InitPlan& plan,
 		std::vector<DroppedInit>& dropped);
+	bool startsAtPointer(const StructDecl& decl, const Expression& element);
+	Id emitPointerMemberValue(const Type& field, const Expression& expression);
 	Id emitInitSlot(const Type& field, const InitSlot& slot, std::vector<std::optional<Id>>& values);
 	Id emitInitPlan(const Type& target, const InitPlan& plan, std::vector<std::optional<Id>>& values);
 	Id emitStructElements(const Type& target, const StructDecl& decl, const std::vector<InitializerElement>& elements,

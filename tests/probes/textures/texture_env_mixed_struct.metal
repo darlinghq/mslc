@@ -1,4 +1,6 @@
-// EXPECT: error has texture or sampler pointer members beside other members
+// EXPECT: valid
+// A texture pointer beside other members: each pointer is its own variable.
+// DISASM: OpImageSampleImplicitLod
 #include <metal_stdlib>
 using namespace metal;
 struct Env { thread texture2d<float>* texture; thread sampler* sampler; };

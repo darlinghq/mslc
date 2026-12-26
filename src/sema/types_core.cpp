@@ -566,6 +566,9 @@ spirv::Id TypeTable::array(spirv::Id element, uint32_t length) {
 	_arrays.emplace(key, id);
 	_arrayElement.emplace(id, element);
 	_arrayLengths.emplace(id, length);
+	if (holdsPointer(element)) {
+		_holdingPointers.insert(id);
+	}
 	return id;
 }
 
