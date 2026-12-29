@@ -590,7 +590,7 @@ void Emitter::planStructElements(const StructDecl& decl, const std::vector<Initi
 		const Type& field = decl.fields[next].type;
 		InitSlot slot;
 		slot.index = cursor;
-		if (field.arrayLength && (element.value->kind != ExpressionKind::InitList || (element.value->constructType
+		if (field.arrayLength && !field.isPointer && (element.value->kind != ExpressionKind::InitList || (element.value->constructType
 				&& element.value->constructType->arrayRank() < field.arrayRank()))) {
 			if (field.arrayRank() > 1 || !element.fieldName.empty()) {
 				throw CompileError("brace elision into the array member " + decl.fields[next].name + " of " + spelled
@@ -637,7 +637,7 @@ Id Emitter::emitInitSlot(const Type& field, const InitSlot& slot, std::vector<st
 	if (slot.group) { return emitInitPlan(field, *slot.group, values); }
 	if (slot.elided) { return emitArrayElements(field, *slot.elided, slot.index, false, &values); }
 	const Expression& expression = *slot.element->value;
-	if (field.isPointer && !field.arrayLength) { return emitPointerMemberValue(field, expression); }
+	if (field.isPointer && (!field.arrayLength || field.isStdArray)) { return emitPointerMemberValue(field, expression); }
 	if (expression.kind == ExpressionKind::InitList) { return emitInitListValue(field, expression); }
 	if (!field.isPointer && !field.arrayLength) {
 		requireEnumValue(field.enumName, expression, "an element of the initializer list");
@@ -671,7 +671,7 @@ Id Emitter::emitInitPlan(const Type& target, const InitPlan& plan, std::vector<s
 		const Type& field = plan.decl->fields[i].type;
 		const InitSlot& slot = plan.slots[i];
 		fields.push_back(slot.element || slot.group ? emitInitSlot(field, slot, values)
-			: field.isPointer && !field.arrayLength ? emitPointerMemberValue(field, empty)
+			: field.isPointer && (!field.arrayLength || field.isStdArray) ? emitPointerMemberValue(field, empty)
 			: emitInitListValue(field, empty));
 	}
 	return composeStruct(declaredTypeOf(target), fields);
@@ -727,7 +727,8 @@ Id Emitter::emitDefaultMembers(const StructDecl& decl, const Type& type, const s
 	std::vector<uint32_t> fields;
 	for (const StructField& field: decl.fields) {
 		fields.push_back(!listed.count(field.name) ? emitDefaultValue(field.type)
-			: _types.zero(field.type.arrayLength ? arrayTypeOf(field.type) : declaredTypeOf(field.type)));
+			: _types.zero(field.type.isPointer ? _types.pointerMember(field.type)
+				: field.type.arrayLength ? arrayTypeOf(field.type) : declaredTypeOf(field.type)));
 	}
 	return composeStruct(declaredTypeOf(type), fields);
 }
@@ -772,7 +773,7 @@ Id Emitter::emitInitListValue(const Type& target, const Expression& list) {
 			throw CompileError("brace initialization of " + spelled + " with declared constructors is not lowered yet");
 		}
 		const bool hasArrayMember = std::any_of(decl.fields.begin(), decl.fields.end(),
-			[](const StructField& field) { return field.type.arrayLength.has_value(); });
+			[](const StructField& field) { return field.type.arrayLength.has_value() && !field.type.isPointer; });
 		if (hasArrayMember && list.elements.empty() && !_types.holdsPointer(toType)) {
 			return _types.zero(toType);
 		}

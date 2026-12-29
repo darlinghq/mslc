@@ -343,14 +343,11 @@ void Parser::parseStructItem(StructDecl& decl, std::optional<LocalScope>& member
 			throw CompileError("the array member \"" + field.name + "\" of \"" + decl.name
 				+ "\" puts its length before the name; write the length after it, as in float a[2]");
 		}
-		if (field.type.isStdArray && !field.type.isPointer && at(TokenKind::LBracket)
+		if (field.type.isStdArray && at(TokenKind::LBracket)
 			&& lookahead().kind != TokenKind::LBracket) {
 			throw CompileError("the member \"" + field.name + "\" of \"" + decl.name
-				+ "\" is an array of array<T, N>, which is not lowered");
-		}
-		if (field.type.isStdArray && field.type.isPointer) {
-			throw CompileError("the member \"" + field.name + "\" of \"" + decl.name
-				+ "\" is a pointer to array<T, N>, which is not lowered");
+				+ (field.type.isPointer ? "\" is an array of pointers, which is not lowered"
+					: "\" is an array of array<T, N>, which is not lowered"));
 		}
 		if (field.type.isStdArray ? false : parseArrayDimensions(field.type)) {
 			throw CompileError("the array member \"" + field.name + "\" of \"" + decl.name

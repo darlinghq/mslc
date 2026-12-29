@@ -183,7 +183,7 @@ void Emitter::emitHelper(const HelperFunction& helper) {
 			const std::string base = direct ? parameter.name : "<pointee of " + parameter.name + ">";
 			const bool threadgroup = parameter.type.addressSpace == AddressSpace::Threadgroup;
 			bindLocal(base, values[i], threadgroup || constantArray ? helper.threadgroupTypes[i]
-					: length ? arrayTypeOf(pointee) : declaredTypeOf(pointee), pointee,
+					: (length || pointee.isStdArray) ? arrayTypeOf(pointee) : declaredTypeOf(pointee), pointee,
 				threadgroup ? spirv::StorageClass::Workgroup
 					: constantArray ? spirv::StorageClass::Private : spirv::StorageClass::Function);
 			if (constantArray) {
@@ -191,7 +191,9 @@ void Emitter::emitHelper(const HelperFunction& helper) {
 			}
 			if (!direct) {
 				Type element = pointee;
-				element.dropOuterDimension();
+				if (!pointee.isStdArray) {
+					element.dropOuterDimension();
+				}
 				bindPointer(parameter.name, base, element, offsets[i], _bindings.at(base).readOnly,
 					parameter.type.isPointerConst || parameter.atomicReference);
 				_bindings[parameter.name].atomicReference = parameter.atomicReference;

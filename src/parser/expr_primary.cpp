@@ -3,9 +3,23 @@
 namespace mslc {
 
 std::optional<Type> Parser::declaredPartType(const Expression& operand, bool instanced) const {
-	if (operand.kind == ExpressionKind::Index && !operand.isDereference) {
+	if (operand.kind == ExpressionKind::Index) {
 		std::optional<Type> base = declaredPartType(*operand.left, instanced);
-		if (!base || (base->isPointer && base->arrayLength)) {
+		if (!base) {
+			return std::nullopt;
+		}
+		if (operand.isDereference) {
+			if (!base->isPointer) {
+				return std::nullopt;
+			}
+			base->isPointer = false;
+			return base;
+		}
+		if (base->isStdArrayPointer()) {
+			base->isPointer = false;
+			return base;
+		}
+		if (base->isPointer && base->arrayLength) {
 			return std::nullopt;
 		}
 		if (base->arrayLength) {
@@ -108,7 +122,7 @@ ExpressionPtr Parser::staticMemberAccess(Expression& member) {
 }
 
 ExpressionPtr Parser::foldStdArrayCall(ExpressionPtr& receiver) {
-	if (receiver->kind != ExpressionKind::Member || receiver->isArrow || lookahead().kind != TokenKind::RParen) {
+	if (receiver->kind != ExpressionKind::Member || lookahead().kind != TokenKind::RParen) {
 		return nullptr;
 	}
 	const std::string& name = receiver->memberName;
@@ -116,7 +130,8 @@ ExpressionPtr Parser::foldStdArrayCall(ExpressionPtr& receiver) {
 		return nullptr;
 	}
 	const std::optional<Type> declared = declaredPartType(*receiver->left);
-	if (!declared || !declared->isStdArray || !declared->arrayLength || declared->isPointer) {
+	if (!declared || !declared->isStdArray || !declared->arrayLength
+		|| declared->isPointer != receiver->isArrow) {
 		return nullptr;
 	}
 	const size_t atLine = receiver->line;
@@ -145,7 +160,22 @@ ExpressionPtr Parser::foldStdArrayCall(ExpressionPtr& receiver) {
 	auto index = std::make_unique<Expression>();
 	index->kind = ExpressionKind::Index;
 	index->line = atLine;
-	index->left = std::move(receiver->left);
+	if (receiver->isArrow) {
+		auto deref = std::make_unique<Expression>();
+		deref->kind = ExpressionKind::Index;
+		deref->isDereference = true;
+		deref->line = atLine;
+		deref->left = std::move(receiver->left);
+		auto zero = std::make_unique<Expression>();
+		zero->kind = ExpressionKind::IntLiteral;
+		zero->intValue = 0;
+		zero->line = atLine;
+		deref->arguments.push_back(std::move(zero));
+		measure(*deref);
+		index->left = std::move(deref);
+	} else {
+		index->left = std::move(receiver->left);
+	}
 	index->arguments.push_back(std::move(folded));
 	measure(*index);
 	return index;

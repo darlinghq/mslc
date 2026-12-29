@@ -1258,6 +1258,8 @@ uint32_t descriptorSet() const {
 		return [this](const Expression& tail) { return pointerTailRoot(tail); };
 	}
 	Id pointerStep(const Binding& root, Id base, const Expression* offset, bool negate);
+	Id stdArrayFlatIndex(const Expression* outer, const Expression& inner, uint32_t length, bool wide);
+	Id stepStdArrayElement(Id base, Id flatU64, const Binding& binding);
 	void declarePointerLocal(const VariableDeclaration& declaration, const Type& type);
 	bool assignPointerLocal(const Expression& left, const Expression& right, std::optional<BinaryOperator> compound);
 	void assignPointerMember(const Expression& left, const Expression& right, std::optional<BinaryOperator> compound);

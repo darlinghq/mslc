@@ -494,9 +494,10 @@ std::string parameterSignature(const Parameter& parameter) {
 	Type type = parameter.type;
 	// An array of textures or samplers is not a pointer to one, and its length tells overloads apart.
 	const bool resourceArray = type.resource != ResourceKind::None && type.arrayLength.has_value();
+	const bool stdArrayPointer = !resourceArray && type.isStdArrayPointer();
 	const bool arrayClass = !resourceArray && type.isStdArray && type.arrayLength && !type.isPointer;
 	const bool pointer = !resourceArray && !arrayClass && (type.isPointer || type.arrayLength.has_value());
-	if (pointer) {
+	if (pointer && !stdArrayPointer) {
 		type.arrayLength.reset();
 		type.isPointer = true;
 	}
@@ -522,16 +523,18 @@ std::string parameterSignature(const Parameter& parameter) {
 		element.isStdArray = false;
 		element.isPatchControlPoint = false;
 		name = "patch_control_point<" + typeName(element) + ">";
-	} else if (arrayClass) {
+	} else if (arrayClass || stdArrayPointer) {
 		Type element = type;
 		element.arrayLength.reset();
 		element.innerArrayLengths.clear();
 		element.isConst = false;
+		element.isPointer = false;
 		name = typeName(element);
 		for (auto length = type.innerArrayLengths.rbegin(); length != type.innerArrayLengths.rend(); ++length) {
 			name = "array<" + name + ", " + std::to_string(*length) + ">";
 		}
-		name = (type.isConst ? "const array<" : "array<") + name + ", " + std::to_string(*type.arrayLength) + ">";
+		name = (type.isConst ? "const array<" : "array<") + name + ", " + std::to_string(*type.arrayLength) + ">"
+			+ (stdArrayPointer ? "*" : "");
 	} else {
 		name = typeName(type);
 	}

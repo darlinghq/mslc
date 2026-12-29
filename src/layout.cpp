@@ -86,7 +86,7 @@ std::vector<uint32_t> arrayStrides(const Type& type, const TranslationUnit* unit
 // and the element's step times every dimension for an array.
 VectorLayout memberLayout(const Type& type, const TranslationUnit* unit) {
 	VectorLayout layout = elementLayout(type, unit);
-	if (type.arrayLength) {
+	if (type.arrayLength && !type.isStdArrayPointer()) {
 		const std::vector<uint32_t> strides = arrayStrides(type, unit);
 		const uint64_t size = uint64_t(strides.front()) * *type.arrayLength;
 		if (size > UINT32_MAX) {
@@ -240,7 +240,7 @@ TypeLayout layoutOf(const Type& type, const TranslationUnit& unit, unsigned dept
 
 	// An array steps by its element's size, which otherwise already ends on its alignment.
 	uint64_t size = element.size;
-	if (type.arrayLength) {
+	if (type.arrayLength && !type.isStdArrayPointer()) {
 		std::vector<uint32_t> lengths{ *type.arrayLength };
 		lengths.insert(lengths.end(), type.innerArrayLengths.begin(), type.innerArrayLengths.end());
 		for (auto length = lengths.rbegin(); length != lengths.rend(); ++length) {

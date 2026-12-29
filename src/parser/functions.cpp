@@ -183,8 +183,8 @@ Parameter Parser::parseParameter(const std::string& helperName, bool allowUnname
 			param.type.isPointer = true;
 			param.atomicReference = true;
 		}
-		if (param.type.isStdArray && (param.type.isPointer || at(TokenKind::LBracket))) {
-			throw CompileError(what + "is a pointer to or an array of array<T, N>, which is not lowered");
+		if (param.type.isStdArray && at(TokenKind::LBracket) && lookahead().kind != TokenKind::LBracket) {
+			throw CompileError(what + "is an array of array<T, N>, which is not lowered");
 		}
 		// "float p[3]", "float p[]" and "float m[3][3]" decay to a thread pointer to the
 		// first element; the first length is dropped and the lengths inside it stay. So does "V p" with
@@ -268,7 +268,7 @@ Parameter Parser::parseParameter(const std::string& helperName, bool allowUnname
 		return param;
 	}
 
-	if (param.type.isStdArray && param.type.resource == ResourceKind::None) {
+	if (param.type.isStdArray && !param.type.isPointer && param.type.resource == ResourceKind::None) {
 		throw CompileError("parameter \"" + param.name + "\" is an array<T, N> of an entry point, which is not "
 			"lowered; put the array in a struct, which a buffer holds");
 	}
@@ -284,7 +284,7 @@ Parameter Parser::parseParameter(const std::string& helperName, bool allowUnname
 	}
 
 	// A named "float4[4] v", also through an alias, would be bound as one element and indexed by component.
-	if (!unnamed && param.type.arrayLength && param.type.resource == ResourceKind::None) {
+	if (!unnamed && param.type.arrayLength && !param.type.isStdArrayPointer() && param.type.resource == ResourceKind::None) {
 		throw CompileError("parameter \"" + param.name + "\" of an entry point has an array type, which is not "
 			"lowered; write a pointer to the element");
 	}

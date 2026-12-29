@@ -90,7 +90,7 @@ bool Emitter::isSingleVariable(const Binding& binding) const {
 		&& !binding.elementPointer && binding.bufferPointeeType == InvalidId && binding.leadingLanes == 0
 		&& (binding.storageClass == spirv::StorageClass::Function
 			|| binding.storageClass == spirv::StorageClass::Workgroup)
-		&& !binding.pointeeMsl.arrayLength && !binding.pointeeMsl.isPointer && !binding.resourceStruct
+		&& (!binding.pointeeMsl.arrayLength || binding.pointeeMsl.isStdArray) && !binding.pointeeMsl.isPointer && !binding.resourceStruct
 		&& binding.pointeeMsl.addressSpace != AddressSpace::Constant
 		&& binding.pointeeMsl.resource == ResourceKind::None;
 }
@@ -612,7 +612,7 @@ const Expression* Emitter::lowerArrayPointers(const Expression& expression, bool
 // moves. rewriteArrayPointers turns each use into an access on the array.
 void Emitter::declareArrayPointerLocal(const VariableDeclaration& declaration, const Type& declared) {
 	const std::string quoted = "\"" + declaration.name + "\"";
-	if (declared.arrayLength || !declared.innerArrayLengths.empty()) {
+	if (!declared.isStdArrayPointer() && (declared.arrayLength || !declared.innerArrayLengths.empty())) {
 		throw CompileError("an array of pointers (" + quoted + ") is not lowered yet");
 	}
 	if (!declaration.initializer) {
@@ -641,7 +641,9 @@ void Emitter::declareArrayPointerLocal(const VariableDeclaration& declaration, c
 			+ " memory, and Metal does not convert between address spaces");
 	}
 	Type element = array.pointeeMsl;
-	element.dropOuterDimension();
+	if (value->offset || !array.pointeeMsl.isStdArray) {
+		element.dropOuterDimension();
+	}
 	if (!declared.isAuto) {
 		const auto plain = [](Type t) {
 			t.isConst = t.isPointer = t.isPointerConst = false;

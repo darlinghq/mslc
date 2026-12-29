@@ -81,7 +81,7 @@ std::optional<Type> Emitter::arrayExpressionType(const Expression& expression) {
 			if (!arrayExpressionType(*expression.left) || expression.isArrow) {
 				if (const StructDecl* decl = structOf(*expression.left)) {
 					for (const StructField& f: decl->fields) {
-						if (f.name == expression.memberName && f.type.arrayLength) return f.type;
+						if (f.name == expression.memberName && f.type.arrayLength && !f.type.isPointer) return f.type;
 					}
 				}
 			}
@@ -89,8 +89,21 @@ std::optional<Type> Emitter::arrayExpressionType(const Expression& expression) {
 		case ExpressionKind::Index: {
 			if (expression.left->kind == ExpressionKind::Identifier && !expression.left->fileScope) {
 				const auto it = _bindings.find(expression.left->name);
-				if (it != _bindings.end() && it->second.isBuffer) {
+				if (it != _bindings.end() && (it->second.isBuffer || it->second.elementPointer)) {
 					return it->second.pointeeMsl.arrayLength ? std::optional<Type>(it->second.pointeeMsl) : std::nullopt;
+				}
+			}
+			if (const Type* memberPtr = pointerMemberType(*expression.left)) {
+				if (memberPtr->isStdArrayPointer()) {
+					Type pointed = *memberPtr;
+					pointed.isPointer = false;
+					return pointed;
+				}
+			}
+			if (expression.left->kind != ExpressionKind::Identifier && pointerForm(*expression.left)) {
+				if (const Binding* root = pointerRoot(*expression.left);
+					root && root->pointeeMsl.isStdArray && root->pointeeMsl.arrayLength) {
+					return root->pointeeMsl;
 				}
 			}
 			std::optional<Type> base = arrayExpressionType(*expression.left);
@@ -602,6 +615,52 @@ Id Emitter::emitIndexOperatorAddress(const Expression& expression, const StructD
 }
 
 // An index into a copy taken through a returned reference reads the element after the index has run.
+Id Emitter::stdArrayFlatIndex(const Expression* outer, const Expression& inner, uint32_t length, bool wide) {
+	if (!wide && (!outer || literalIndex(*outer) == 0)) {
+		return stepIndex(inner, "buffer element");
+	}
+	const Id u64 = _types.scalar(ScalarKind::ULong);
+	const Id i64 = _types.scalar(ScalarKind::Long);
+	bool anySigned = false;
+	auto widen64 = [&](const Expression& expr) -> Id {
+		const Id raw = emitNonComponent(expr, "the buffer element index");
+		const Id ty = _builder.typeOf(raw);
+		if (ty == _boolType) {
+			return convert(raw, ty, u64);
+		}
+		if (_types.vectorWidth(ty) != 1 || _types.bitWidth(ty) == 0 || _types.isFloat(ty)) {
+			throw CompileError("the index of a buffer element has to be an integer or a bool");
+		}
+		if (_types.isSignedInt(ty)) {
+			anySigned = true;
+		}
+		return convert(raw, ty, u64);
+	};
+	Id flat = widen64(inner);
+	if (outer && literalIndex(*outer) != 0) {
+		const Id outer64 = widen64(*outer);
+		const Id scaled = length == 1 ? outer64
+			: _builder.emitTyped(spirv::OpIMul, u64, { outer64, constantU64(length) });
+		flat = _builder.emitTyped(spirv::OpIAdd, u64, { scaled, flat });
+	}
+	return !wide && anySigned ? _builder.emitTyped(spirv::OpBitcast, i64, { flat }) : flat;
+}
+
+Id Emitter::stepStdArrayElement(Id base, Id flatU64, const Binding& binding) {
+	const bool packed = binding.pointeeMsl.isPacked;
+	const bool bytes = _types.hasStorageForm(binding.pointeeType);
+	const Id stored = packed
+		? _types.packedStorage(binding.pointeeMsl.scalar, binding.pointeeMsl.vectorWidth)
+		: bytes ? _types.boolStorage(binding.pointeeType) : binding.pointeeType;
+	const Id u64 = _types.scalar(ScalarKind::ULong);
+	const Id byteOff = _builder.emitTyped(spirv::OpIMul, u64,
+		{ flatU64, constantU64(_types.blockStride(binding.pointeeType, packed)) });
+	const Id baseAddr = _builder.emitTyped(spirv::OpConvertPtrToU, u64, { base });
+	const Id moved = _builder.emitTyped(spirv::OpIAdd, u64, { baseAddr, byteOff });
+	return _builder.emitTyped(spirv::OpConvertUToPtr,
+		_types.pointer(spirv::StorageClass::PhysicalStorageBuffer, stored), { moved });
+}
+
 Id Emitter::emitIndex(const Expression& expression, bool asAddress, bool allowVoid) {
 	const Id result = emitIndexValue(expression, asAddress, allowVoid);
 	Referred referred;
@@ -673,6 +732,49 @@ Id Emitter::emitIndexValue(const Expression& expression, bool asAddress, bool al
 		return result;
 	}
 
+	// (*p)[i] and p[j][i] on a device or constant pointer to array<T, N> (including struct members s.p):
+	// the buffer holds a flat runtime array of T, so the two indices fold into j * N + i.
+	if (!expression.isDereference && expression.left->kind == ExpressionKind::Index
+		&& expression.arguments.size() == 1 && expression.left->arguments.size() == 1) {
+		const Expression& inner = *expression.left;
+		const std::optional<Binding> innerMember = pointerMemberBinding(*inner.left);
+		const Binding* pointed = innerMember ? &*innerMember : nullptr;
+		if (!pointed && inner.left->kind == ExpressionKind::Identifier) {
+			pointed = findBinding(*inner.left);
+		} else if (!pointed) {
+			if (const Expression* tail = isBufferPointerMember(*inner.left)
+					? nullptr : pointerTailRoot(*inner.left)) {
+				pointed = findBinding(*tail);
+			}
+		}
+		if (pointed && (pointed->isBuffer || pointed->elementPointer)
+			&& pointed->pointeeMsl.isStdArray && pointed->pointeeMsl.arrayLength) {
+			if (pointed->pointeeMsl.isAtomic) {
+				throw CompileError("a pointer to atomics is read and written only by the atomic_*_explicit "
+					"functions");
+			}
+			const uint32_t length = *pointed->pointeeMsl.arrayLength;
+			const Expression* outer = inner.isDereference ? nullptr : inner.arguments[0].get();
+			const Id flat = stdArrayFlatIndex(outer, *expression.arguments[0], length, pointed->elementPointer);
+			const bool packed = pointed->pointeeMsl.isPacked;
+			const bool bytes = _types.hasStorageForm(pointed->pointeeType);
+			const Id stored = packed
+				? _types.packedStorage(pointed->pointeeMsl.scalar, pointed->pointeeMsl.vectorWidth)
+				: bytes ? _types.boolStorage(pointed->pointeeType) : pointed->pointeeType;
+			Id address = pointed->elementPointer
+				? stepStdArrayElement(pointerValueOf(*pointed), flat, *pointed)
+				: _builder.emitTyped(spirv::OpAccessChain,
+					_types.pointer(spirv::StorageClass::PhysicalStorageBuffer, stored),
+					{ bufferBase(*pointed), constantU32(0), flat });
+			if (packed) {
+				address = packedVectorAddress(address, pointed->pointeeType);
+			} else if (bytes) {
+				address = boolAddress(address, pointed->pointeeType);
+			}
+			return asAddress ? address : loadFromBuffer(address, pointed->pointeeType);
+		}
+	}
+
 	// A helper's device or constant pointer parameter points at one element of
 	// its buffer: an index steps it by the element's Metal size, in bytes.
 	{
@@ -686,6 +788,10 @@ Id Emitter::emitIndexValue(const Expression& expression, bool asAddress, bool al
 			pointed = findBinding(*tail);
 		}
 		if (pointed && pointed->elementPointer) {
+			if (pointed->pointeeMsl.isStdArray && pointed->pointeeMsl.arrayLength) {
+				throw CompileError("a pointer to array<T, N> in device or constant memory has to be indexed down "
+					"to an element, as (*p)[i]");
+			}
 			if (pointed->pointeeMsl.isAtomic) {
 				throw CompileError("a pointer to atomics is read and written only by the atomic_*_explicit "
 					"functions");
@@ -757,6 +863,10 @@ Id Emitter::emitIndexValue(const Expression& expression, bool asAddress, bool al
 	// pointer in the buffer's own storage class, because the result class of
 	// an access chain has to match its base.
 	if (binding.bufferPointeeType != InvalidId) {
+		if (binding.isBuffer && binding.pointeeMsl.isStdArray && binding.pointeeMsl.arrayLength) {
+			throw CompileError("a pointer to array<T, N> in device or constant memory has to be indexed down "
+				"to an element, as (*p)[i]");
+		}
 		const Id base = bufferBase(binding);
 
 		// A matrix reference holds the address of the matrix itself, so an index

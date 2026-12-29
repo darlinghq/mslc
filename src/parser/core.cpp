@@ -677,7 +677,7 @@ void Parser::parseNamespaceAlias() {
 Type Parser::parseAliasTarget() {
 	const size_t from = _position;
 	const Type target = parseType();
-	if (target.isPointer && target.arrayLength) {
+	if (target.isPointer && target.arrayLength && !target.isStdArray) {
 		throw CompileError("a type alias of an array of pointers is not supported");
 	}
 	if (target.addressSpace != AddressSpace::None && !target.isPointer) {

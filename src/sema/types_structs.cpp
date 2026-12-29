@@ -316,9 +316,13 @@ bool TypeTable::structMembersFor(const std::string& name, std::vector<Id>& outTy
 			throw CompileError("struct \"" + decl->name + "\" contains itself (\"" + field.name + "\")");
 		}
 
-		if (field.type.arrayLength && field.type.isPointer) {
+		if (field.type.arrayLength && field.type.isPointer && !field.type.isStdArray) {
 			throw CompileError("the array member \"" + field.name + "\" of \"" + decl->name
 				+ "\" is an array of pointers, which mslc does not lower");
+		}
+		if (field.type.isStdArrayPointer() && !field.type.innerArrayLengths.empty()) {
+			throw CompileError("a pointer member (\"" + field.name + "\" of \"" + decl->name
+				+ "\") to a multi-dimensional array<T, N> is not lowered");
 		}
 		if (field.type.isPointer && field.type.addressSpace != AddressSpace::Device
 			&& field.type.addressSpace != AddressSpace::Constant) {
@@ -358,7 +362,7 @@ bool TypeTable::structMembersFor(const std::string& name, std::vector<Id>& outTy
 		if (field.type.isPointer && !structPointer) {
 			valueType = bufferPointer(blockStructFor(valueType, field.type.isPacked));
 		}
-		if (field.type.arrayLength) {
+		if (field.type.arrayLength && !field.type.isPointer) {
 			for (auto inner = field.type.innerArrayLengths.rbegin(); inner != field.type.innerArrayLengths.rend(); ++inner) {
 				valueType = array(valueType, *inner);
 			}
@@ -488,9 +492,13 @@ Id TypeTable::valueStruct(const std::string& name) {
 			throw CompileError("a pointer member (\"" + field.name + "\" of \"" + name + "\") has to point at "
 				"device or constant memory to be lowered");
 		}
-		if (field.type.isPointer && (field.type.arrayLength || field.type.resource != ResourceKind::None)) {
+		if (field.type.isPointer && ((field.type.arrayLength && !field.type.isStdArray) || field.type.resource != ResourceKind::None)) {
 			throw CompileError("the member \"" + field.name + "\" of \"" + name + "\" is an array of pointers, "
 				"which mslc does not lower");
+		}
+		if (field.type.isStdArrayPointer() && !field.type.innerArrayLengths.empty()) {
+			throw CompileError("a pointer member (\"" + field.name + "\" of \"" + name
+				+ "\") to a multi-dimensional array<T, N> is not lowered");
 		}
 		// The same representation a struct in a buffer holds: the address of a struct as a 64-bit integer (so a
 		// struct can point at its own type), any other pointer as the pointer to its buffer.

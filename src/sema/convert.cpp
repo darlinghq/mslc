@@ -287,6 +287,9 @@ Id Emitter::bufferBase(const Binding& binding) {
 // laid-out array-element form, not the value struct, exactly as an entry
 // point's own buffer parameter is bound.
 std::pair<Id, Id> Emitter::bufferParamTypes(const Type& type) {
+	if (type.isStdArrayPointer() && !type.innerArrayLengths.empty()) {
+		throw CompileError("a pointer to a multi-dimensional array<T, N> in device or constant memory is not lowered");
+	}
 	// A cast, local or helper parameter could copy an argument buffer's struct whole, which would move its data and
 	// not its textures and samplers.
 	if (const StructDecl* decl = type.namedType.empty() ? nullptr : _unit.findStruct(type.namedType)) {

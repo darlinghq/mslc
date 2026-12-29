@@ -501,9 +501,9 @@ Emitter::HelperFunction* Emitter::resolveOverload(const Expression& call, const 
 			|| argument.pointerLike || argument.resourceStruct) {
 			// An array<T, N> passed by value is read in its turn, before a later argument can change it.
 			if (argument.kind == OverloadArgument::Kind::Array && !argument.offsetPointer && argument.binding
-				&& argument.binding->pointeeMsl.isStdArray
+				&& argument.binding->pointeeMsl.isStdArray && !arrayPointerValue(*argument.expression, false)
 				&& std::any_of(lists.begin(), lists.end(), [&](const std::vector<Parameter>* list) {
-					return (*list)[i].type.isStdArray && !(*list)[i].isReference;
+					return (*list)[i].type.isStdArray && !(*list)[i].type.isPointer && !(*list)[i].isReference;
 				})) {
 				argument.value = emitExpression(*argument.expression);
 			}

@@ -291,6 +291,10 @@ void Emitter::declareBufferParameter(const Parameter& parameter, size_t index, c
 		throw CompileError("parameter \"" + parameter.name + "\" needs a device or constant "
 			"address space to be a buffer binding, not " + std::string(addressSpaceName(space)));
 	}
+	if (parameter.type.isStdArrayPointer() && !parameter.type.innerArrayLengths.empty()) {
+		throw CompileError("parameter \"" + parameter.name + "\" is a pointer to a multi-dimensional "
+			"array<T, N>, which is not lowered");
+	}
 
 	Id pointeeType = InvalidId;
 	const StructDecl* structType = nullptr;

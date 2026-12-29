@@ -194,6 +194,8 @@ struct Type {
 		innerArrayLengths.erase(innerArrayLengths.begin());
 	}
 	size_t arrayRank() const { return arrayLength ? 1 + innerArrayLengths.size() : 0; }
+	// A pointer to metal::array<T, N> (distinct from T* a[N], which has isStdArray false).
+	bool isStdArrayPointer() const { return isPointer && isStdArray && arrayLength.has_value(); }
 
 	ResourceKind resource = ResourceKind::None;
 	TextureAccess textureAccess = TextureAccess::Sample;

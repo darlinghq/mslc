@@ -423,7 +423,7 @@ size_t Emitter::arrayMemberRank(const Expression& expression, size_t& outIndices
 	}
 	std::string declName;
 	const size_t field = fieldIndexOf(*decl, base->memberName, declName);
-	return field == decl->fields.size() ? 0 : decl->fields[field].type.arrayRank();
+	return field == decl->fields.size() || decl->fields[field].type.isPointer ? 0 : decl->fields[field].type.arrayRank();
 }
 
 // s.field[i]: the index is a step of the member's own access chain. With more
@@ -602,9 +602,32 @@ Id Emitter::emitMemberAddress(const Expression& expression, Id& outFieldType, bo
 	// the SPIR-V type where a float3 is padded to a register.
 	bool elementStepped = false;
 	const Expression* elementIndex = nullptr;
+	Id elementStepId = InvalidId;
+	bool inStdArrayPtr = false;
+	const Expression* stdArrayOuterIndex = nullptr;
 
 	for (const AccessStep& step: steps) {
 		if (step.isIndex) {
+			if (!inMember && (binding.isBuffer || binding.elementPointer) && current.isStdArray && current.arrayLength) {
+				if (!inStdArrayPtr) {
+					inStdArrayPtr = true;
+					stdArrayOuterIndex = step.isDereference ? nullptr : step.index;
+					continue;
+				}
+				const uint32_t length = *current.arrayLength;
+				const Expression* outer = stdArrayOuterIndex;
+				const Id flat = stdArrayFlatIndex(outer, *step.index, length, binding.elementPointer);
+				inStdArrayPtr = false;
+				stdArrayOuterIndex = nullptr;
+				current.dropOuterDimension();
+				if (binding.elementPointer) {
+					elementStepped = true;
+					elementStepId = flat;
+				} else {
+					operands.push_back(flat);
+				}
+				continue;
+			}
 			if (binding.elementPointer && !elementStepped && !inMember) {
 				elementStepped = true;
 				elementIndex = step.index;
@@ -702,6 +725,10 @@ Id Emitter::emitMemberAddress(const Expression& expression, Id& outFieldType, bo
 	if (current.namedType.empty() && steps.back().isIndex && !inMember) {
 		throw CompileError("a member access has to end at a struct field");
 	}
+	if (inStdArrayPtr) {
+		throw CompileError("a pointer to array<T, N> in device or constant memory has to be indexed down "
+			"to an element, as (*p)[i]");
+	}
 	if (current.arrayLength && !current.isStdArray && !wholeArray) {
 		throw CompileError("an array member is used as a whole value, "
 			"which mslc does not lower; index it down to an element");
@@ -719,7 +746,7 @@ Id Emitter::emitMemberAddress(const Expression& expression, Id& outFieldType, bo
 		: _options.argumentBuffersTier2 && current.resource != ResourceKind::None && arrayInBuffer
 			? _types.scalar(ScalarKind::ULong)
 		// A value struct holds a pointer in its own form, not as the pointee.
-		: current.isPointer && !current.arrayLength ? _types.pointerMember(current)
+		: current.isPointer && (!current.arrayLength || current.isStdArray) ? _types.pointerMember(current)
 		: current.arrayLength && !current.isPointer ? arrayTypeOf(current) : declaredTypeOf(current);
 	if ((current.arrayLength || current.isPointer) && arrayInBuffer) {
 		// A struct in a buffer holds its array with a stride, which is another type than the
@@ -758,8 +785,10 @@ Id Emitter::emitMemberAddress(const Expression& expression, Id& outFieldType, bo
 	Id chainBase = fromBuffer ? bufferBase(binding)
 		: binding.pointerVariable ? pointerValueOf(binding) : binding.id;
 	if (elementStepped) {
-		chainBase = elementStep(chainBase, *elementIndex, binding.pointeeType,
-			_types.blockStride(binding.pointeeType, binding.pointeeMsl.isPacked));
+		chainBase = elementStepId != InvalidId
+			? stepStdArrayElement(chainBase, elementStepId, binding)
+			: elementStep(chainBase, *elementIndex, binding.pointeeType,
+				_types.blockStride(binding.pointeeType, binding.pointeeMsl.isPacked));
 	}
 	operands.insert(operands.begin(), chainBase);
 

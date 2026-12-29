@@ -160,7 +160,7 @@ private:
 	}
 
 	static bool isBufferPointer(const Type& type) {
-		return type.isPointer && type.resource == ResourceKind::None && !type.arrayLength
+		return type.isPointer && type.resource == ResourceKind::None && (!type.arrayLength || type.isStdArray)
 			&& (type.addressSpace == AddressSpace::Device || type.addressSpace == AddressSpace::Constant);
 	}
 
@@ -171,7 +171,7 @@ private:
 		return depth < 16 && !decl.fields.empty()
 			&& std::all_of(decl.fields.begin(), decl.fields.end(), [&](const StructField& field) {
 				const Type& type = field.type;
-				if (field.unionId || field.attributes.id || type.arrayLength) {
+				if (field.unionId || field.attributes.id || (type.arrayLength && !type.isStdArrayPointer())) {
 					return false;
 				}
 				if (type.resource != ResourceKind::None) {
@@ -238,7 +238,7 @@ private:
 			shape->type = shape->rest = type;
 			return shape;
 		};
-		if (type.arrayLength) {
+		if (type.arrayLength && !type.isPointer) {
 			Type element = type;
 			element.dropOuterDimension();
 			const ShapePtr inner = shapeOf(element, member);

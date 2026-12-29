@@ -511,7 +511,8 @@ Emitter::ConversionCost Emitter::conversionCost(const OverloadArgument& argument
 		if (parameter.referencedLength && argument.arrayElements() != parameter.referencedLength) {
 			return none;
 		}
-		if (argument.kind == OverloadArgument::Kind::Array && argument.binding->pointeeMsl.isStdArray) {
+		if (argument.kind == OverloadArgument::Kind::Array && argument.binding->pointeeMsl.isStdArray
+			&& !arrayPointerValue(*argument.expression, false)) {
 			// array<T, N> is a class: it binds a parameter of its own type and decays to no pointer.
 			const bool inThread = argument.binding->storageClass != spirv::StorageClass::Workgroup;
 			const bool readOnly = argument.binding->readOnly;
@@ -525,7 +526,7 @@ Emitter::ConversionCost Emitter::conversionCost(const OverloadArgument& argument
 		}
 		const bool buffer = argument.buffer();
 		if (buffer) {
-			if (!type.isPointer || type.arrayLength || !type.innerArrayLengths.empty()
+			if (!type.isPointer || (type.arrayLength && !type.isStdArray) || !type.innerArrayLengths.empty()
 				|| argument.binding->pointeeMsl.addressSpace != type.addressSpace) {
 				return none;
 			}
@@ -533,6 +534,8 @@ Emitter::ConversionCost Emitter::conversionCost(const OverloadArgument& argument
 			const bool canWrite = type.addressSpace == AddressSpace::Device && !type.isConst;
 			return given.isAtomic != type.isAtomic || (type.isAtomic && given.scalar != type.scalar)
 				|| given.enumName != type.enumName || given.isPacked != type.isPacked
+				|| given.isStdArray != type.isStdArray || given.arrayLength != type.arrayLength
+				|| given.innerArrayLengths != type.innerArrayLengths
 				|| (argument.binding->elementPointer
 					? argument.binding->pointeeType != bufferParamTypes(type).first
 					: argument.binding->bufferPointeeType != bufferParamTypes(type).second)
@@ -556,6 +559,9 @@ Emitter::ConversionCost Emitter::conversionCost(const OverloadArgument& argument
 		const bool threadgroupArray = argument.binding->storageClass == spirv::StorageClass::Workgroup;
 		if ((type.addressSpace == AddressSpace::Threadgroup) != threadgroupArray
 			|| type.addressSpace == AddressSpace::Device || type.addressSpace == AddressSpace::Constant) {
+			return none;
+		}
+		if (!type.isPointer && arrayPointerValue(*argument.expression, false)) {
 			return none;
 		}
 		return !pointerFit(*argument.binding, type).matches
@@ -672,6 +678,20 @@ Emitter::ConversionCost Emitter::scalarConversionCost(ScalarKind fromKind, Scala
 // lengths inside it are: float m[2][3] takes an array of rows of three.
 Emitter::PointerFit Emitter::pointerFit(const Binding& array, const Type& parameter) {
 	PointerFit fit;
+	if (parameter.isStdArrayPointer()) {
+		fit.element = array.pointeeMsl;
+		fit.wanted = parameter;
+		fit.wanted.isPointer = false;
+		fit.matches = fit.element.isStdArray && sameArrayType(fit.element, fit.wanted);
+		return fit;
+	}
+	if (array.pointeeMsl.isStdArray) {
+		fit.element = array.pointeeMsl;
+		fit.wanted = parameter;
+		fit.wanted.isPointer = false;
+		fit.matches = false;
+		return fit;
+	}
 	fit.element = array.pointeeMsl;
 	fit.element.dropOuterDimension();
 	fit.shape = fit.element.innerArrayLengths;
@@ -1229,7 +1249,8 @@ Id Emitter::helperFunctionId(HelperFunction& helper) {
 			} else {
 				helper.parameterTypes.push_back(parameter.type.isPointer
 					? _types.pointer(spirv::StorageClass::Function, helper.arrayLengths[i]
-						? arrayTypeOf(boundArray(parameter.type, helper.arrayLengths[i])) : declaredTypeOf(parameter.type))
+						? arrayTypeOf(boundArray(parameter.type, helper.arrayLengths[i]))
+						: parameter.type.isStdArrayPointer() ? arrayTypeOf(parameter.type) : declaredTypeOf(parameter.type))
 					: parameter.isMutableReference()
 					? _types.pointer(spirv::StorageClass::Function, declaredTypeOf(parameter.type))
 					: (rejectAtomicStructCopy(parameter.type, "parameter \"" + parameter.name + "\" of \""
@@ -2465,6 +2486,8 @@ Id Emitter::bufferPointerArgument(const Expression& argument, const Parameter& p
 	// atomic_bool and atomic_uint share a storage type, so the block structs alone do not tell them apart.
 	if (given.isAtomic != parameter.type.isAtomic || (given.isAtomic && given.scalar != parameter.type.scalar)
 		|| given.enumName != parameter.type.enumName || given.isPacked != parameter.type.isPacked
+		|| given.isStdArray != parameter.type.isStdArray || given.arrayLength != parameter.type.arrayLength
+		|| given.innerArrayLengths != parameter.type.innerArrayLengths
 		|| (root->elementPointer
 			? root->pointeeType != bufferParamTypes(parameter.type).first
 			: root->bufferPointeeType != bufferParamTypes(parameter.type).second)) {
@@ -2508,8 +2531,10 @@ Id Emitter::pointerStep(const Binding& root, Id base, const Expression* offset, 
 			_types.pointer(spirv::StorageClass::PhysicalStorageBuffer, pointee),
 			{ bufferBase(root), constantU32(0), constantU32(0) });
 	if (offset) {
+		const uint32_t multiplier = root.pointeeMsl.isStdArray && root.pointeeMsl.arrayLength
+			? *root.pointeeMsl.arrayLength : 1u;
 		stepped = elementStep(stepped, *offset, pointee,
-			_types.blockStride(root.pointeeType, packed), negate);
+			_types.blockStride(root.pointeeType, packed) * multiplier, negate);
 	}
 	if (packed) {
 		return packedVectorAddress(stepped, root.pointeeType);
@@ -2705,7 +2730,7 @@ Emitter::HelperFunction& Emitter::pointerSpecialisation(const Expression& call, 
 		} else if (argument.kind == ExpressionKind::Index || argument.kind == ExpressionKind::Member) {
 			given = sizeofExpressionType(argument);
 		}
-		if (given && given->isStdArray && given->arrayLength) {
+		if (given && given->isStdArray && given->arrayLength && (!binding || binding->pointerBase.empty())) {
 			Parameter instead;
 			instead.type = *given;
 			instead.type.addressSpace = AddressSpace::Thread;
@@ -2720,7 +2745,8 @@ Emitter::HelperFunction& Emitter::pointerSpecialisation(const Expression& call, 
 						: "pass a built-in array"));
 		}
 		std::optional<ArrayPointerValue> value;
-		if (!binding || !binding->isPointer || !binding->pointeeMsl.arrayLength || binding->isAddress) {
+		if (!binding || !binding->isPointer || !binding->pointeeMsl.arrayLength || binding->isAddress
+			|| !binding->pointerBase.empty() || binding->pointeeMsl.isStdArray) {
 			value = arrayPointerValue(argument, false);
 			binding = value ? &_bindings.at(value->base) : nullptr;
 		}
@@ -2752,7 +2778,7 @@ Emitter::HelperFunction& Emitter::pointerSpecialisation(const Expression& call, 
 				+ "\" is a pointer that can change it");
 		}
 
-		lengths[first + i] = binding->pointeeMsl.arrayLength.value_or(0);
+		lengths[first + i] = parameter.type.isStdArrayPointer() ? 0 : binding->pointeeMsl.arrayLength.value_or(0);
 		arrays[first + i] = binding->id;
 		// A module-scope variable is named by the helper itself, not passed to it.
 		if (threadgroup || constantArray) {
@@ -3675,7 +3701,7 @@ namespace mslc {
 // PhysicalStorageBuffer pointer to one element, the way a helper's pointer
 // parameter is, so it can be assigned, stepped and compared; each use loads it.
 void Emitter::declarePointerLocal(const VariableDeclaration& declaration, const Type& type) {
-	if (type.arrayLength || !type.innerArrayLengths.empty()) {
+	if ((!type.isStdArrayPointer() && type.arrayLength) || !type.innerArrayLengths.empty()) {
 		throw CompileError("an array of pointers (\"" + declaration.name + "\") is not lowered yet");
 	}
 	if (type.storageScalar() == ScalarKind::Bool && type.namedType.empty()) {

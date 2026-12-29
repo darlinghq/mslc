@@ -131,7 +131,10 @@ std::optional<Id> Emitter::emitPointerDifference(const Expression& expression) {
 			+ addressSpaceName(second.pointeeMsl.addressSpace) + " address spaces");
 	}
 	if (first.pointeeType != second.pointeeType || first.pointeeMsl.isPacked != second.pointeeMsl.isPacked
-		|| first.pointeeMsl.enumName != second.pointeeMsl.enumName) {
+		|| first.pointeeMsl.enumName != second.pointeeMsl.enumName
+		|| first.pointeeMsl.isStdArray != second.pointeeMsl.isStdArray
+		|| first.pointeeMsl.arrayLength != second.pointeeMsl.arrayLength
+		|| first.pointeeMsl.innerArrayLengths != second.pointeeMsl.innerArrayLengths) {
 		throw CompileError("'" + typeName(first.pointeeMsl) + " *' and '" + typeName(second.pointeeMsl)
 			+ " *' are not pointers to compatible types");
 	}
@@ -141,7 +144,9 @@ std::optional<Id> Emitter::emitPointerDifference(const Expression& expression) {
 	const Id i64 = _types.scalar(ScalarKind::Long);
 	const Id bytes = _builder.emitTyped(spirv::OpBitcast, i64,
 		{ _builder.emitTyped(spirv::OpISub, u64, { from, to }) });
-	const uint32_t stride = _types.blockStride(first.pointeeType, first.pointeeMsl.isPacked);
+	const uint64_t multiplier = first.pointeeMsl.isStdArray && first.pointeeMsl.arrayLength
+		? *first.pointeeMsl.arrayLength : 1u;
+	const uint64_t stride = uint64_t(_types.blockStride(first.pointeeType, first.pointeeMsl.isPacked)) * multiplier;
 	const Id step = _builder.emitTyped(spirv::OpBitcast, i64, { constantU64(stride) });
 	return _builder.emitTyped(spirv::OpSDiv, i64, { bytes, step });
 }

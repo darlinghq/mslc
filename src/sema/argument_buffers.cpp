@@ -186,7 +186,7 @@ uint64_t idsTaken(const Type& type, const TranslationUnit& unit) {
 				"argument buffer");
 		}
 	}
-	if (type.arrayLength) {
+	if (type.arrayLength && !type.isStdArrayPointer()) {
 		count *= *type.arrayLength;
 		for (const uint32_t inner: type.innerArrayLengths) {
 			count *= inner;
@@ -297,11 +297,14 @@ void Emitter::addArgumentMembers(ArgumentBuffer& buffer, const StructDecl& decl,
 					+ "), which is not lowered");
 			}
 		}
-		if (type.arrayLength && (type.isPointer
+		if (type.arrayLength && ((type.isPointer && !type.isStdArray)
 				|| (type.resource != ResourceKind::None && (!type.isStdArray || !type.innerArrayLengths.empty())))) {
 			throw CompileError(member + " is " + (type.isPointer
 				? "an array of pointers, which is not lowered; a pointer member is one buffer"
 				: "a C array of textures or samplers; write array<T, N>") + "");
+		}
+		if (type.isStdArrayPointer() && !type.innerArrayLengths.empty()) {
+			throw CompileError(member + " is a pointer to a multi-dimensional array<T, N>, which is not lowered");
 		}
 
 		const int64_t id = field.attributes.id
@@ -349,14 +352,17 @@ void Emitter::addArgumentMembers(ArgumentBuffer& buffer, const StructDecl& decl,
 			throw CompileError(what + " has more than " + std::to_string(kMaxArgumentMembers)
 				+ " members, counting each element of its arrays of structs");
 		}
+		const bool isArrayMember = type.arrayLength.has_value() && !type.isStdArrayPointer();
 		ArgumentMember entry;
 		entry.path = path;
 		entry.type = type;
-		entry.length = type.arrayLength.value_or(1);
-		for (const uint32_t inner: type.innerArrayLengths) {
-			entry.length *= inner;
+		entry.length = isArrayMember ? *type.arrayLength : 1;
+		if (isArrayMember) {
+			for (const uint32_t inner: type.innerArrayLengths) {
+				entry.length *= inner;
+			}
 		}
-		entry.isArray = type.arrayLength.has_value();
+		entry.isArray = isArrayMember;
 		entry.id = static_cast<uint32_t>(id);
 		lastId = id + static_cast<int64_t>(idsTaken(type, _unit)) - 1;
 		entry.offset = offset + layout.offsets[i];
@@ -1171,7 +1177,7 @@ bool isResourceValue(const Type& type) {
 }
 
 bool isBufferPointer(const Type& type) {
-	return type.resource == ResourceKind::None && type.isPointer && !type.arrayLength
+	return type.resource == ResourceKind::None && type.isPointer && (!type.arrayLength || type.isStdArray)
 		&& (type.addressSpace == AddressSpace::Device || type.addressSpace == AddressSpace::Constant);
 }
 
