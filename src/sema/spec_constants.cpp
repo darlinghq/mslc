@@ -323,9 +323,9 @@ void Emitter::declareDerivedFunctionConstant(const VariableDeclaration& declarat
 		|| type.scalar == ScalarKind::UInt);
 	if ((!computed && !specialized) || type.scalar == ScalarKind::Void || type.scalar == ScalarKind::Double
 		|| type.isMatrix() || type.isPointer || type.isPacked || type.isAtomic || type.arrayLength
-		|| !type.namedType.empty() || !type.enumName.empty() || !declaration.initializer) {
+		|| !type.namedType.empty() || !declaration.initializer) {
 		throw CompileError("the constant \"" + declaration.name + "\" is initialised from a function constant, and "
-			"mslc lowers such a constant only as a bool, an int, a uint, a float, a half or a vector that is not packed");
+			"mslc lowers such a constant only as a bool, a 32-bit integer or enum, a float, a half or a vector that is not packed");
 	}
 	if (computed) {
 		requireComputable(*declaration.initializer, declaration.name);
@@ -508,7 +508,7 @@ Id Emitter::derivedFunctionConstantValue(const std::string& name) {
 		}
 		derived.emitting = true;
 		const Type& type = derived.declaration->type;
-		requireEnumValue("", *derived.declaration->initializer, "the constant \"" + name + "\"");
+		requireEnumValue(type.enumName, *derived.declaration->initializer, "the constant \"" + name + "\"");
 		const Id value = emitSpecConstantExpression(*derived.declaration->initializer, name);
 		derived.value = specConstantConvert(value, _types.scalar(type.scalar));
 		derived.emitting = false;
